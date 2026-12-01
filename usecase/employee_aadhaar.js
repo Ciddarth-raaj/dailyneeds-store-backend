@@ -144,7 +144,7 @@ class EmployeeAadhaarUsecase {
     const keys = await qr.getKeys();
     if (!keys || !keys.length) {
       throw new ValidationError(
-        "UIDAI's public keys are not available on this server, so the QR cannot be checked. Use DigiLocker for now.",
+        "UIDAI's public keys are not available on this server, so the QR cannot be checked right now. Upload the Aadhaar copy instead, and verify later.",
         503
       );
     }
@@ -155,7 +155,7 @@ class EmployeeAadhaarUsecase {
         last4: parsed.aadhaar_last4,
       });
       throw new ValidationError(
-        "This QR is not signed by UIDAI. It may be altered or not a genuine Aadhaar. Verify through DigiLocker instead."
+        "This QR is not signed by UIDAI. It may be altered or not a genuine Aadhaar."
       );
     }
     if (parsed.aadhaar_last4 !== derived.last4) {

@@ -66,7 +66,7 @@ function decimalToBytes(text) {
   if (!/^\d{100,}$/.test(digits)) {
     if (/^\s*</.test(digits)) {
       throw new SecureQrError(
-        "This is the old Aadhaar QR, which is not signed and cannot be verified. Use the large QR on a newer Aadhaar letter, e-Aadhaar or PVC card, or verify through DigiLocker."
+        "This is the old Aadhaar QR, which is not signed and cannot be verified. Use the large QR on a newer Aadhaar letter, e-Aadhaar or PVC card, or upload the Aadhaar copy instead."
       );
     }
     throw new SecureQrError("This is not an Aadhaar Secure QR. Scan the large QR code on the Aadhaar.");
