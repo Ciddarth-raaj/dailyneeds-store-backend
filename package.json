@@ -12,6 +12,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.122.0",
     "@hapi/joi": "^15.1.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@zxing/library": "^0.21.3",
     "archiver": "^7.0.1",
     "aws-sdk": "^2.974.0",
     "axios": "^0.33.0",
@@ -36,6 +38,7 @@
     "nodemon": "^2.0.12",
     "puppeteer": "^19.11.1",
     "slug": "^5.1.0",
+    "tesseract.js": "^5.1.1",
     "uuidv4": "^6.2.12",
     "winston": "^3.2.1",
     "xlsx": "^0.18.5"

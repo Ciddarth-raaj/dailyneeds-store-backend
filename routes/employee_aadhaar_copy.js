@@ -11,7 +11,9 @@ const { MAX_BYTES } = require("../usecase/employee_aadhaar_copy");
  *   GET  /hr/employee/:employee_id/aadhaar-copy      on file? (view_employees)
  *   GET  /hr/employee/:employee_id/aadhaar-copy/url  5-minute signed link (view_employee_sensitive)
  *   POST /hr/employee/:employee_id/aadhaar-copy      upload, multipart `file` (employee_create OR employee_edit)
+ *   POST /hr/aadhaar-copy/check                      is it an Aadhaar? stores nothing (employee_create OR employee_edit)
  *
+ * EVERY UPLOAD MUST BE AN AADHAAR - see the usecase.
  * Every route is behind the employee branch scope. Upload accepts
  * `employee_create` as well as `employee_edit` because Add Employee uploads
  * the copy straight after the create, and a store manager who may create an
@@ -74,6 +76,25 @@ class EmployeeAadhaarCopyRoutes {
     const router = this.router;
     const id = (req) => Number(req.params.employee_id);
     const scope = this.branchScope.requireEmployeeInScope();
+
+    // CHECK ONLY: is this file an Aadhaar? Nothing is stored and no employee
+    // is named - Add Employee asks before the employee exists.
+    router.post(
+      "/aadhaar-copy/check",
+      this.permissions.require(P.EMPLOYEE_CREATE, P.EMPLOYEE_EDIT),
+      async (req, res) => {
+        let file = null;
+        try {
+          file = await this._readUpload(req);
+          res.json({ code: 200, ...(await this.usecase.checkOnly(file)) });
+        } catch (err) {
+          this._fail(res, err);
+        } finally {
+          if (file && file.path) fs.unlink(file.path, () => {});
+        }
+        res.end();
+      }
+    );
 
     router.get(
       "/employee/:employee_id/aadhaar-copy",

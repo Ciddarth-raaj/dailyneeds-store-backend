@@ -1814,7 +1814,19 @@ class Server {
       require("./usecase/employee_aadhaar_copy")(
         require("./repository/employee_aadhaar_copy")(this.mysql.connection),
         require("./services/s3"),
-        (path) => require("file-type").fromFile(path)
+        (path) => require("file-type").fromFile(path),
+        {
+          // Every upload must actually BE an Aadhaar: a UIDAI-signed QR, or
+          // text that reads as one. And it must be this employee's own
+          // when their Aadhaar is already verified.
+          check: require("./services/aadhaar_document_check")({
+            getKeys: require("./services/uidai_qr_keys").getKeys,
+          }),
+          getVerifiedLast4: async (employeeId) => {
+            const identity = await this.employeeAadhaarRepo.getIdentity(employeeId);
+            return identity ? identity.aadhaar_last4 : null;
+          },
+        }
       ),
       this.permissions,
       this.employeeBranchScope

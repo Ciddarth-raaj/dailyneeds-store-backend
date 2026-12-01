@@ -23,12 +23,13 @@ class EmployeeAadhaarCopyRepository {
     return rows && rows.length ? rows[0] : null;
   }
 
-  async insert({ employeeId, s3Key, contentType, fileSize, uploadedBy }) {
+  async insert({ employeeId, s3Key, contentType, fileSize, uploadedBy, checkMethod = null, aadhaarLast4 = null }) {
     const result = await queryAsync(
       this.db,
-      `INSERT INTO employee_aadhaar_copy (employee_id, s3_key, content_type, file_size, uploaded_by)
-       VALUES (?, ?, ?, ?, ?)`,
-      [employeeId, s3Key, contentType, fileSize ?? null, uploadedBy ?? null]
+      `INSERT INTO employee_aadhaar_copy
+         (employee_id, s3_key, content_type, file_size, uploaded_by, check_method, aadhaar_last4)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [employeeId, s3Key, contentType, fileSize ?? null, uploadedBy ?? null, checkMethod, aadhaarLast4]
     );
     return result.insertId;
   }
