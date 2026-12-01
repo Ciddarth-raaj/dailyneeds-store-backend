@@ -275,6 +275,49 @@ class EmployeeAadhaarVerificationRoutes {
         res.end();
       }
     );
+
+    /**
+     * The Secure QR alternative to DigiLocker, for an employee who already
+     * exists. The same five guards as the DigiLocker pair, and the session is
+     * bound to THIS employee exactly as an initiate binds it.
+     */
+    router.post(
+      "/employee/:employee_id/aadhaar/qr-verify",
+      ...this._guards(),
+      async (req, res) => {
+        try {
+          if (!this.aadhaar) {
+            res.json({ code: 503, msg: "Aadhaar verification is not configured on this server" });
+            res.end();
+            return;
+          }
+          const isValid = Joi.validate(req.body || {}, {
+            aadhaar_number: Joi.string().required(),
+            consent_given: Joi.boolean().required(),
+            qr_data: Joi.string().max(20000).required(),
+          });
+          if (isValid.error !== null) throw isValid.error;
+
+          res.json(
+            await this.aadhaar.verifyQr(
+              {
+                aadhaar_number: req.body.aadhaar_number,
+                consent_given: req.body.consent_given,
+                qr_data: req.body.qr_data,
+              },
+              {
+                actorEmployeeId: this._actor(req),
+                ip: getClientIp(req),
+                targetEmployeeId: Number(req.params.employee_id),
+              }
+            )
+          );
+        } catch (err) {
+          this._fail(res, err);
+        }
+        res.end();
+      }
+    );
   }
 
   getRouter() {

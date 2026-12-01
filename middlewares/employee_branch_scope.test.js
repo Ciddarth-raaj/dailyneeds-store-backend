@@ -657,6 +657,7 @@ describe("branch transfer", () => {
       designation_id: 3,
       department_id: 1,
       default_work_shift_id: 1,
+      employee_image: "data:image/jpeg;base64,AA==",
     });
 
     lastCreate = null;

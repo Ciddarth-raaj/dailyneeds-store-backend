@@ -4,6 +4,7 @@ const crypto = require("../services/aadhaar_crypto");
 const config = require("../config/aadhaar");
 const kycConfig = require("../config/sandbox_kyc");
 const { SandboxError, FAILURE } = require("../services/sandbox_client");
+const secureQr = require("../utils/aadhaar_secure_qr");
 
 /**
  * Stage 0C / C2 — Aadhaar verification, and what it is for.
@@ -83,9 +84,135 @@ class EmployeeAadhaarUsecase {
    * the DigiLocker flow refuses rather than falling back to anything: a Sandbox
    * outage must never quietly become a manual attestation.
    */
-  constructor(aadhaarRepo, sandboxAadhaar) {
+  constructor(aadhaarRepo, sandboxAadhaar, qr = null) {
     this.repo = aadhaarRepo;
     this.provider = sandboxAadhaar || null;
+    // The Secure QR path's two dependencies: UIDAI's public keys, and the
+    // JPEG 2000 -> PNG conversion for showing the photo. Injected by tests;
+    // the real ones are loaded only when a QR is actually verified.
+    this.qr = qr;
+  }
+
+  _qr() {
+    if (!this.qr) {
+      this.qr = {
+        getKeys: require("../services/uidai_qr_keys").getKeys,
+        toPng: require("../utils/jp2_to_png").jp2ToPngDataUri,
+      };
+    }
+    return this.qr;
+  }
+
+  /**
+   * VERIFY BY THE AADHAAR SECURE QR - the alternative to DigiLocker.
+   *
+   * HR scans the large QR on the employee's Aadhaar and types the full number.
+   * The QR's UIDAI signature is checked against UIDAI's published public keys
+   * ON THIS SERVER - no provider call, no OTP, nothing for the employee to
+   * open - and the QR's last four digits must match the number typed.
+   *
+   * IT ENDS EXACTLY WHERE DIGILOCKER ENDS: a `verified` verification row with
+   * the same fingerprint, ciphertext and demographics, answered with the same
+   * create / rejoin / already-employed decision. Create Employee and the
+   * existing-employee attach consume it unchanged, duplicate check included.
+   *
+   * WHAT IT DOES NOT PROVE: that the person holding the card is its owner.
+   * The QR's photo is returned (as a PNG, for display only - it is not
+   * stored) so HR can compare it with the person, and the screen requires
+   * them to confirm that before continuing.
+   */
+  async verifyQr(input, { actorEmployeeId = null, ip = null, targetEmployeeId = null } = {}) {
+    this.assertEnabled();
+    if (input.consent_given !== true) {
+      throw new ValidationError(
+        "consent_given must be true: an Aadhaar may not be verified without the holder's consent"
+      );
+    }
+    // Throws a ValidationError naming the problem and never the number.
+    const digits = crypto.normalise(input.aadhaar_number);
+    const derived = crypto.derive(digits);
+
+    let parsed;
+    try {
+      parsed = secureQr.parse(input.qr_data);
+    } catch (err) {
+      if (err instanceof secureQr.SecureQrError) throw new ValidationError(err.message);
+      throw err;
+    }
+
+    const qr = this._qr();
+    const keys = await qr.getKeys();
+    if (!keys || !keys.length) {
+      throw new ValidationError(
+        "UIDAI's public keys are not available on this server, so the QR cannot be checked. Use DigiLocker for now.",
+        503
+      );
+    }
+    const signer = secureQr.verifySignature(parsed, keys.map((k) => k.key));
+    if (signer < 0) {
+      this._log(logger.LEVEL.ERROR, "QR-SIGNATURE-FAILED", "an Aadhaar QR failed the UIDAI signature check", {
+        actorEmployeeId,
+        last4: parsed.aadhaar_last4,
+      });
+      throw new ValidationError(
+        "This QR is not signed by UIDAI. It may be altered or not a genuine Aadhaar. Verify through DigiLocker instead."
+      );
+    }
+    if (parsed.aadhaar_last4 !== derived.last4) {
+      throw new ValidationError(
+        `The Aadhaar in this QR ends ${parsed.aadhaar_last4}, but the number entered ends ${derived.last4}. Check the number and scan again.`
+      );
+    }
+
+    const demographics = EmployeeAadhaarUsecase.stripAadhaarKeys(secureQr.demographicsOf(parsed));
+    const now = new Date();
+    const verificationId = await this.repo.createVerification({
+      aadhaar_fingerprint: derived.fingerprint,
+      aadhaar_last4: derived.last4,
+      aadhaar_ciphertext: derived.ciphertext,
+      aadhaar_iv: derived.iv,
+      aadhaar_auth_tag: derived.auth_tag,
+      key_version: derived.key_version,
+      status: "verified",
+      provider: "uidai_secure_qr",
+      provider_reference: `${keys[signer].name} ${parsed.version}`.slice(0, 128),
+      provider_reference_id: String(parsed.reference_timestamp || "").slice(0, 128) || null,
+      consent_given: 1,
+      consent_version: config.consentVersion,
+      consent_actor_employee_id: actorEmployeeId,
+      consent_ip: ip,
+      consent_at: now,
+      initiated_by_employee_id: actorEmployeeId,
+      // Bound exactly as a DigiLocker session is: NULL for onboarding, the
+      // route's own employee for an existing one. Never from the body.
+      target_employee_id: targetEmployeeId === null ? null : Number(targetEmployeeId),
+      initiated_at: now,
+      verified_at: now,
+      demographics_json: JSON.stringify(demographics),
+      expires_at: new Date(Date.now() + config.verificationTtlMinutes * 60 * 1000),
+    });
+
+    const existing = await this.repo.findByFingerprint(derived.fingerprint);
+    if (existing) {
+      await this.repo.updateVerification(verificationId, "verified", {
+        aadhaar_ciphertext: null,
+        aadhaar_iv: null,
+        aadhaar_auth_tag: null,
+      });
+    }
+    this._log(
+      logger.LEVEL.INFO,
+      "QR-VERIFIED",
+      `verification ${verificationId} verified by Secure QR for Aadhaar ending ${derived.last4}` +
+        (existing ? `; already held by employee ${existing.employee_id}` : ""),
+      { verificationId, last4: derived.last4, actorEmployeeId }
+    );
+
+    return {
+      ...EmployeeAadhaarUsecase.decision({ verificationId, last4: derived.last4, demographics, existing }),
+      method: "secure_qr",
+      qr_photo: await qr.toPng(parsed.photo),
+    };
   }
 
   /** An opaque handle. The numeric id is a sequence, and therefore guessable. */
@@ -771,8 +898,8 @@ class EmployeeAadhaarUsecase {
   }
 }
 
-module.exports = (aadhaarRepo, sandboxAadhaar) =>
-  new EmployeeAadhaarUsecase(aadhaarRepo, sandboxAadhaar);
+module.exports = (aadhaarRepo, sandboxAadhaar, qr) =>
+  new EmployeeAadhaarUsecase(aadhaarRepo, sandboxAadhaar, qr);
 module.exports.EmployeeAadhaarUsecase = EmployeeAadhaarUsecase;
 module.exports.DEMOGRAPHIC_MAP = DEMOGRAPHIC_MAP;
 module.exports.ValidationError = ValidationError;

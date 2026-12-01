@@ -644,6 +644,7 @@ describe("the employee screens' outlet source and branch writes", () => {
       designation_id: 3,
       department_id: 4,
       default_work_shift_id: 1,
+      employee_image: "data:image/jpeg;base64,AA==",
     });
     assert.equal(r.status, 403);
     assert.equal(r.body.error, "OUT_OF_BRANCH_TRANSFER");
@@ -657,6 +658,7 @@ describe("the employee screens' outlet source and branch writes", () => {
       designation_id: 3,
       department_id: 4,
       default_work_shift_id: 1,
+      employee_image: "data:image/jpeg;base64,AA==",
     });
     // A real 200, not merely "not 403" - a 500 would also be "not 403" and
     // would hide the rule having refused for the wrong reason.

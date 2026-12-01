@@ -145,7 +145,8 @@ class EmployeeMasterRoutes {
             previous_experience: Joi.string().allow("", null).optional(),
             additional_course: Joi.string().allow("", null).optional(),
             uniform_qty: Joi.number().allow("", null).optional(),
-            employee_image: Joi.string().allow("", null).optional(),
+            // COMPULSORY: an employee is not created without a photo.
+            employee_image: Joi.string().trim().min(1).required(),
             telegram_username: Joi.string().allow("", null).optional(),
             online_portal: Joi.number().optional(),
             // CLASSIFICATION ONLY, and fixed sets. Declared with `valid` so an
@@ -856,6 +857,39 @@ class EmployeeMasterRoutes {
             actorEmployeeId: this._actor(req),
             ip: getClientIp(req),
             redirectUrl: digilockerRedirectUrl(req),
+          })
+        );
+      } catch (err) {
+        this._fail(res, err);
+      }
+      res.end();
+    });
+
+    /**
+     * THE ALTERNATIVE TO DIGILOCKER: verify by the Aadhaar Secure QR. One
+     * call - the QR's UIDAI signature is checked on this server - ending in
+     * the same verified session and the same decision as `/aadhaar/complete`.
+     * Same keys as the DigiLocker pair: `employee_create`, and B3's
+     * `guardWrite` on the `aadhaar_number` in the body.
+     */
+    router.post("/aadhaar/qr-verify", this.permissions.require(P.EMPLOYEE_CREATE), async (req, res) => {
+      try {
+        if (!this.aadhaar) {
+          res.json({ code: 503, msg: "Aadhaar verification is not configured on this server" });
+          res.end();
+          return;
+        }
+        const isValid = Joi.validate(req.body, {
+          aadhaar_number: Joi.string().required(),
+          consent_given: Joi.boolean().required(),
+          qr_data: Joi.string().max(20000).required(),
+        });
+        if (isValid.error !== null) throw isValid.error;
+
+        res.json(
+          await this.aadhaar.verifyQr(req.body, {
+            actorEmployeeId: this._actor(req),
+            ip: getClientIp(req),
           })
         );
       } catch (err) {

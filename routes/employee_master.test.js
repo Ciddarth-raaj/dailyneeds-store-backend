@@ -257,7 +257,7 @@ const call = async (method, p, token, body) => {
 
 const CREATE_BODY = {
   employee_name: "New Hire", date_of_joining: "2026-01-05",
-  store_id: 2, designation_id: 3, department_id: 4, default_work_shift_id: 1,
+  store_id: 2, designation_id: 3, department_id: 4, default_work_shift_id: 1, employee_image: "data:image/jpeg;base64,AA==",
 };
 
 /* ================================================== authentication ====== */
