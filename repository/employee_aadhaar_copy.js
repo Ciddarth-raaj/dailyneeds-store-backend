@@ -13,6 +13,7 @@ class EmployeeAadhaarCopyRepository {
     const rows = await queryAsync(
       this.db,
       `SELECT employee_aadhaar_copy_id, employee_id, s3_key, content_type, file_size, uploaded_by,
+              check_method, aadhaar_last4,
               DATE_FORMAT(uploaded_at, '%Y-%m-%d %H:%i:%s') AS uploaded_at
          FROM employee_aadhaar_copy
         WHERE employee_id = ?

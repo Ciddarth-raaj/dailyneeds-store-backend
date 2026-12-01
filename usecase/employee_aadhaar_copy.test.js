@@ -36,7 +36,7 @@ const sniffAs = (mime) => async () => (mime ? { mime } : undefined);
 
 test("no copy on file reads as missing, not as an error", async () => {
   const uc = createUsecase(fakeRepo(), fakeStorage(), sniffAs("image/jpeg"));
-  assert.deepStrictEqual(await uc.status(7), { on_file: false, uploaded_at: null, content_type: null });
+  assert.deepStrictEqual(await uc.status(7), { on_file: false, uploaded_at: null, content_type: null, aadhaar_last4: null });
 });
 
 test("an upload is stored PRIVATELY under a random key and recorded; status then reads on file", async () => {

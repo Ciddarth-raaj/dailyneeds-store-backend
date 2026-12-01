@@ -66,8 +66,8 @@ class EmployeeAadhaarCopyUsecase {
   async status(employeeId) {
     const row = await this.repo.latest(employeeId);
     return row
-      ? { on_file: true, uploaded_at: row.uploaded_at, content_type: row.content_type }
-      : { on_file: false, uploaded_at: null, content_type: null };
+      ? { on_file: true, uploaded_at: row.uploaded_at, content_type: row.content_type, aadhaar_last4: row.aadhaar_last4 || null }
+      : { on_file: false, uploaded_at: null, content_type: null, aadhaar_last4: null };
   }
 
   /**

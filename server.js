@@ -1801,12 +1801,15 @@ class Server {
     // an employee who already exists is not under the master router's blanket
     // `guardWrite` - see routes/employee_aadhaar_verification.js, which states
     // in full why that is safe and what runs in its place.
+    const employeeAadhaarCopyRepo = require("./repository/employee_aadhaar_copy")(this.mysql.connection);
     const employeeAadhaarVerificationRouter = require("./routes/employee_aadhaar_verification")(
       this.employeeMasterUsecase,
       this.employeeAadhaarUsecase,
       this.permissions,
       this.sensitive,
-      this.employeeBranchScope
+      this.employeeBranchScope,
+      // Manual approval is checked against the newest Aadhaar copy on file.
+      (employeeId) => employeeAadhaarCopyRepo.latest(employeeId)
     );
     // THE AADHAAR COPY: compulsory scan of the Aadhaar card, stored privately
     // and opened only through a short-lived signed link.

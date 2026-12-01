@@ -97,7 +97,7 @@ const { digilockerRedirectUrl } = require("../utils/digilocker_redirect");
  * usecase - only employee ids, the verification id and the last four digits.
  */
 class EmployeeAadhaarVerificationRoutes {
-  constructor(employeeMasterUsecase, aadhaarUsecase, permissions, sensitive, branchScope) {
+  constructor(employeeMasterUsecase, aadhaarUsecase, permissions, sensitive, branchScope, latestAadhaarCopy = null) {
     if (!branchScope) {
       throw new Error("routes/employee_aadhaar_verification: the employee branch scope is required");
     }
@@ -109,6 +109,9 @@ class EmployeeAadhaarVerificationRoutes {
     this.permissions = permissions;
     this.sensitive = sensitive;
     this.branchScope = branchScope;
+    // `(employeeId) => the newest employee_aadhaar_copy row | null`, for the
+    // manual approval, which is checked against the copy on file.
+    this.latestAadhaarCopy = latestAadhaarCopy;
     this.router = express.Router();
     this.setupRoutes();
   }
@@ -318,6 +321,58 @@ class EmployeeAadhaarVerificationRoutes {
         res.end();
       }
     );
+
+    /**
+     * HR'S MANUAL APPROVAL, when the QR cannot be read. Its own key
+     * (`approve_aadhaar_manually`), the branch scope and a PENDING Aadhaar;
+     * the Aadhaar copy on file must show the same last four; recorded as
+     * manually approved, by whom and when. Verifies and attaches in one call.
+     */
+    router.post(
+      "/employee/:employee_id/aadhaar/manual-approve",
+      this.permissions.require(P.APPROVE_AADHAAR_MANUALLY),
+      this.branchScope.requireEmployeeInScope(),
+      this._requirePending(),
+      async (req, res) => {
+        try {
+          if (!this.aadhaar) {
+            res.json({ code: 503, msg: "Aadhaar verification is not configured on this server" });
+            res.end();
+            return;
+          }
+          const isValid = Joi.validate(req.body || {}, {
+            aadhaar_number: Joi.string().required(),
+            consent_given: Joi.boolean().required(),
+            original_checked: Joi.boolean().required(),
+            demographics: Joi.object({
+              name: Joi.string().allow("", null),
+              date_of_birth: Joi.string().allow("", null),
+              gender: Joi.string().allow("", null),
+              address: Joi.string().allow("", null),
+            }).optional(),
+          });
+          if (isValid.error !== null) throw isValid.error;
+          const employeeId = Number(req.params.employee_id);
+          const copy = this.latestAadhaarCopy ? await this.latestAadhaarCopy(employeeId) : null;
+          const approved = await this.aadhaar.approveManually(req.body, {
+            actorEmployeeId: this._actor(req),
+            ip: getClientIp(req),
+            targetEmployeeId: employeeId,
+            copy,
+          });
+          res.json(
+            await this.usecase.attachAadhaar(
+              employeeId,
+              { aadhaar_verification_id: approved.verification_id },
+              { actorEmployeeId: this._actor(req) }
+            )
+          );
+        } catch (err) {
+          this._fail(res, err);
+        }
+        res.end();
+      }
+    );
   }
 
   getRouter() {
@@ -325,12 +380,13 @@ class EmployeeAadhaarVerificationRoutes {
   }
 }
 
-module.exports = (employeeMasterUsecase, aadhaarUsecase, permissions, sensitive, branchScope) =>
+module.exports = (employeeMasterUsecase, aadhaarUsecase, permissions, sensitive, branchScope, latestAadhaarCopy) =>
   new EmployeeAadhaarVerificationRoutes(
     employeeMasterUsecase,
     aadhaarUsecase,
     permissions,
     sensitive,
-    branchScope
+    branchScope,
+    latestAadhaarCopy
   );
 module.exports.EmployeeAadhaarVerificationRoutes = EmployeeAadhaarVerificationRoutes;

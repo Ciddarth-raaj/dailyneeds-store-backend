@@ -1274,10 +1274,23 @@ class EmployeeMasterUsecase {
         message: "No Aadhaar on record. It can be verified at any time and attached to this employee.",
       };
     }
+    // HOW it was verified - shown on the profile, because a manual approval
+    // by HR is a different assurance from UIDAI's own signature.
+    let verification = null;
+    try {
+      verification = identity.verification_id ? await this.aadhaar.getVerification(identity.verification_id) : null;
+    } catch (err) {
+      verification = null;
+    }
+    const provider = verification ? String(verification.provider || "") : "";
+    const method =
+      provider === "uidai_secure_qr" ? "QR" : provider === "manual_hr" || provider === "manual" ? "MANUAL" : provider === "sandbox" ? "DIGILOCKER" : null;
     return {
       employee_id: header.employee_id,
       employee_name: header.employee_name,
       aadhaar_status: "VERIFIED",
+      verification_method: method,
+      verified_by_employee_id: method === "MANUAL" && verification ? verification.consent_actor_employee_id || null : null,
       aadhaar_last4: identity.aadhaar_last4,
       verified_at: identity.verified_at || null,
       // THE VERIFIED LEGAL NAME, kept apart from the operational

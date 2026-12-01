@@ -697,6 +697,83 @@ class EmployeeAadhaarUsecase {
   }
 
   /**
+   * HR'S MANUAL APPROVAL - when the QR cannot be read, HR checks the original
+   * Aadhaar by hand and approves it.
+   *
+   * Produces a `verified` session exactly like the QR path - same
+   * fingerprint, ciphertext and duplicate check - with `provider:
+   * manual_hr`, so it is consumed by the same attach and is never mistaken
+   * for a QR verification. The route requires `approve_aadhaar_manually`,
+   * the branch scope and a PENDING Aadhaar; this requires the Aadhaar copy
+   * on file to show the same last four as the number entered, and HR's
+   * explicit statement that the original was checked.
+   */
+  async approveManually(input, { actorEmployeeId = null, ip = null, targetEmployeeId, copy = null } = {}) {
+    this.assertEnabled();
+    if (input.consent_given !== true) {
+      throw new ValidationError("consent_given must be true: an Aadhaar may not be recorded without the holder's consent");
+    }
+    if (input.original_checked !== true) {
+      throw new ValidationError("Confirm that the original Aadhaar was checked against this employee before approving it.");
+    }
+    const derived = crypto.derive(input.aadhaar_number);
+    if (!copy) {
+      throw new ValidationError("Upload the Aadhaar copy first. Manual approval is checked against the copy on file.");
+    }
+    if (copy.aadhaar_last4 && String(copy.aadhaar_last4) !== String(derived.last4)) {
+      throw new ValidationError(
+        `The Aadhaar copy on file ends ${copy.aadhaar_last4}, but the number entered ends ${derived.last4}. Check the number.`
+      );
+    }
+
+    const allowed = ["name", "date_of_birth", "gender", "address"];
+    const demographics = {};
+    for (const k of allowed) {
+      const v = input.demographics && input.demographics[k];
+      if (v !== undefined && v !== null && String(v).trim() !== "") demographics[k] = String(v).trim().slice(0, 500);
+    }
+
+    const now = new Date();
+    const existing = await this.repo.findByFingerprint(derived.fingerprint);
+    const verificationId = await this.repo.createVerification({
+      aadhaar_fingerprint: derived.fingerprint,
+      aadhaar_last4: derived.last4,
+      aadhaar_ciphertext: existing ? null : derived.ciphertext,
+      aadhaar_iv: existing ? null : derived.iv,
+      aadhaar_auth_tag: existing ? null : derived.auth_tag,
+      key_version: derived.key_version,
+      status: "verified",
+      provider: "manual_hr",
+      provider_reference: `approved by employee ${actorEmployeeId}; copy ${copy.employee_aadhaar_copy_id || ""}`.slice(0, 128),
+      verified_at: now,
+      consent_given: 1,
+      consent_version: config.consentVersion,
+      consent_actor_employee_id: actorEmployeeId,
+      consent_ip: ip,
+      consent_at: now,
+      initiated_by_employee_id: actorEmployeeId,
+      target_employee_id: Number(targetEmployeeId),
+      initiated_at: now,
+      demographics_json: JSON.stringify(demographics),
+      expires_at: new Date(Date.now() + config.verificationTtlMinutes * 60 * 1000),
+    });
+    this._log(
+      logger.LEVEL.INFO,
+      "MANUAL-APPROVED",
+      `verification ${verificationId}: employee ${actorEmployeeId} manually approved Aadhaar ending ${derived.last4} for employee ${targetEmployeeId}` +
+        (existing ? `; already held by employee ${existing.employee_id}` : ""),
+      { verificationId, last4: derived.last4, actorEmployeeId, targetEmployeeId }
+    );
+    if (existing) {
+      throw new ConflictError(
+        `This Aadhaar already belongs to employee ${existing.employee_id}. It cannot be approved for another employee.`,
+        { existing_employee_id: existing.employee_id }
+      );
+    }
+    return { verification_id: verificationId, aadhaar_last4: derived.last4 };
+  }
+
+  /**
    * Consumes a verification inside the CALLER's transaction and writes the
    * identity row. Called only by Create Employee, so the identity and the
    * employee it belongs to commit together or not at all.

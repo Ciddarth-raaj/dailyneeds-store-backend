@@ -172,6 +172,14 @@ module.exports = {
   // an administrator ticks it.
   VERIFY_EMPLOYEE_AADHAAR: "verify_employee_aadhaar",
 
+  // MANUAL AADHAAR APPROVAL BY HR. When an Aadhaar's QR cannot be read (a
+  // faded xerox), HR checks the original Aadhaar by hand and approves it.
+  // Only for a PENDING Aadhaar, only with an Aadhaar copy on file whose last
+  // four match the number entered, and recorded as manually approved, by
+  // whom and when - never shown as QR-verified. Granted to nobody: an
+  // administrator ticks it for the HR designations.
+  APPROVE_AADHAAR_MANUALLY: "approve_aadhaar_manually",
+
   // Stage 0C / C2. Running a paid external bank check, and accepting a name
   // that did not quite match, are separate decisions from editing an
   // employee. Declared by the C2 Sandbox migration, granted to nobody.
