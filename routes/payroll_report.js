@@ -17,6 +17,7 @@ const { REPORT_TYPE_ORDER } = require("../constants/payroll_report_types");
  *   POST   /templates                 Save as New Template
  *   PUT    /templates/:id             Update Template (structure, optionally name)
  *   PATCH  /templates/:id/name        Rename Template
+ *   PATCH  /templates/:id/sharing     Share / Stop Sharing
  *   POST   /templates/:id/duplicate   Duplicate Template
  *   DELETE /templates/:id             Delete Template
  *   PUT    /default-template          Set as Default (or clear)
@@ -261,6 +262,14 @@ class PayrollReportRoutes {
       handle(async (req, res) => {
         const body = this.validate(req.body, { template_name: Joi.string().min(1).max(120).required() });
         res.json({ template: await this.service.renameTemplate(await actor(req), Number(req.params.templateId), body.template_name) });
+      })
+    );
+    r.patch(
+      "/templates/:templateId/sharing",
+      canView,
+      handle(async (req, res) => {
+        const body = this.validate(req.body, { is_shared: Joi.boolean().required() });
+        res.json({ template: await this.service.setTemplateSharing(await actor(req), Number(req.params.templateId), body.is_shared) });
       })
     );
     r.post(

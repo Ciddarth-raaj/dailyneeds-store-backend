@@ -466,6 +466,24 @@ class PayrollReportService {
     return this._presentOne(templateId, actor);
   }
 
+  /**
+   * Share or stop sharing an existing template, leaving its structure alone.
+   * Only the owner may change it; turning sharing ON also needs
+   * manage_shared_report_templates. Turning it off never does - an owner can
+   * always take their own template back.
+   */
+  async setTemplateSharing(actor, templateId, isShared) {
+    const template = await this._loadFor(templateId, actor, "canEdit");
+    if (isShared) this._assertMayShare(true, actor);
+    await this.templates.update(templateId, {
+      template_name: template.template_name,
+      field_keys: template.field_keys,
+      filters: template.filters,
+      is_shared: isShared ? 1 : 0,
+    });
+    return this._presentOne(templateId, actor);
+  }
+
   async duplicateTemplate(actor, templateId, name) {
     const template = await this._loadFor(templateId, actor, "canCopy");
     const copy = rules.buildCopy(template, { ...actor, userId: this._userId(actor) }, name);
