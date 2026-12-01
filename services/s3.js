@@ -47,6 +47,32 @@ const uploadFile = (filePath, fileName, contentType, fileData) => {
   });
 };
 
+/**
+ * A PRIVATE object: no public-read ACL, so the only way to open it is a
+ * signed link from `getSignedReadUrl`. Used for identity documents (the
+ * Aadhaar copy), which must never sit behind a guessable public URL.
+ */
+const uploadPrivateFile = (filePath, key, contentType) =>
+  s3
+    .upload({
+      Bucket: BUCKET_NAME,
+      Key: key,
+      Body: fs.readFileSync(filePath),
+      ContentType: contentType,
+      ACL: "private",
+    })
+    .promise()
+    .then(() => key);
+
+/** A link to a private object that stops working after `expiresSeconds`. */
+const getSignedReadUrl = (key, expiresSeconds = 300) =>
+  s3.getSignedUrlPromise("getObject", {
+    Bucket: BUCKET_NAME,
+    Key: key,
+    Expires: expiresSeconds,
+    ResponseContentDisposition: "inline",
+  });
+
 const deleteFileByKey = (key) => {
   return new Promise((resolve, reject) => {
     const params = {
@@ -388,6 +414,8 @@ const createFolderZipInTmp = async (folderName, options = {}) => {
 
 module.exports = {
   uploadFile: uploadFile,
+  uploadPrivateFile: uploadPrivateFile,
+  getSignedReadUrl: getSignedReadUrl,
   deleteFileByKey: deleteFileByKey,
   deleteFileByUrl: deleteFileByUrl,
   createFolderZipInTmp: createFolderZipInTmp,

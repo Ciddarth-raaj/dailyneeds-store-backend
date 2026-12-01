@@ -1808,6 +1808,17 @@ class Server {
       this.sensitive,
       this.employeeBranchScope
     );
+    // THE AADHAAR COPY: compulsory scan of the Aadhaar card, stored privately
+    // and opened only through a short-lived signed link.
+    const employeeAadhaarCopyRouter = require("./routes/employee_aadhaar_copy")(
+      require("./usecase/employee_aadhaar_copy")(
+        require("./repository/employee_aadhaar_copy")(this.mysql.connection),
+        require("./services/s3"),
+        (path) => require("file-type").fromFile(path)
+      ),
+      this.permissions,
+      this.employeeBranchScope
+    );
     // Reports: discovery, saved templates, preview and the two exports.
     const employeeReportRouter = require("./routes/employee_report")(
       this.employeeReportService,
@@ -2366,6 +2377,7 @@ class Server {
     // /hr/employee/:id/aadhaar/initiate and /hr/employee/:id/aadhaar/complete,
     // neither of which any other /hr router defines, so nothing else changes.
     app.use("/hr", employeeAadhaarVerificationRouter.getRouter());
+    app.use("/hr", employeeAadhaarCopyRouter.getRouter());
     // Stage 0C / C2. Mounted at /hr so the lifecycle actions do not collide
     // with the existing employee routes and C3 can find them in one place.
     app.use("/hr", employeeMasterRouter.getRouter());

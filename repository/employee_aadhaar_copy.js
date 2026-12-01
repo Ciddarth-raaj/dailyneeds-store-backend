@@ -1,0 +1,38 @@
+const { queryAsync } = require("../utils/batchInsert");
+
+/**
+ * `employee_aadhaar_copy` - INSERT ONLY. The newest row for an employee is
+ * the copy on file; nothing is updated or deleted.
+ */
+class EmployeeAadhaarCopyRepository {
+  constructor(db) {
+    this.db = db;
+  }
+
+  async latest(employeeId) {
+    const rows = await queryAsync(
+      this.db,
+      `SELECT employee_aadhaar_copy_id, employee_id, s3_key, content_type, file_size, uploaded_by,
+              DATE_FORMAT(uploaded_at, '%Y-%m-%d %H:%i:%s') AS uploaded_at
+         FROM employee_aadhaar_copy
+        WHERE employee_id = ?
+        ORDER BY employee_aadhaar_copy_id DESC
+        LIMIT 1`,
+      [employeeId]
+    );
+    return rows && rows.length ? rows[0] : null;
+  }
+
+  async insert({ employeeId, s3Key, contentType, fileSize, uploadedBy }) {
+    const result = await queryAsync(
+      this.db,
+      `INSERT INTO employee_aadhaar_copy (employee_id, s3_key, content_type, file_size, uploaded_by)
+       VALUES (?, ?, ?, ?, ?)`,
+      [employeeId, s3Key, contentType, fileSize ?? null, uploadedBy ?? null]
+    );
+    return result.insertId;
+  }
+}
+
+module.exports = (db) => new EmployeeAadhaarCopyRepository(db);
+module.exports.EmployeeAadhaarCopyRepository = EmployeeAadhaarCopyRepository;
