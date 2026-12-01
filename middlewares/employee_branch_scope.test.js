@@ -656,6 +656,7 @@ describe("branch transfer", () => {
       store_id: storeId,
       designation_id: 3,
       department_id: 1,
+      default_work_shift_id: 1,
     });
 
     lastCreate = null;

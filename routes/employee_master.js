@@ -123,11 +123,10 @@ class EmployeeMasterRoutes {
             department_id: Joi.number().integer().positive().required(),
             shift_id: Joi.number().integer().positive().optional(),
             // M1. The initial work shift, from the NEW work shift master
-            // (`work_shift`), chosen on the Employment stage. Optional: an
-            // employee can still be created and assigned from Employee Shift
-            // Assignment afterwards. The usecase refuses an unknown or
-            // inactive shift, exactly as the assignment endpoint does.
-            default_work_shift_id: Joi.number().integer().positive().allow(null).optional(),
+            // (`work_shift`), chosen on the Employment stage. COMPULSORY: an
+            // employee is not created without a shift. The usecase refuses an
+            // unknown or inactive shift, exactly as the assignment endpoint does.
+            default_work_shift_id: Joi.number().integer().positive().required(),
             primary_contact_number: Joi.string().trim().optional(),
             father_name: Joi.string().allow("", null).optional(),
             dob: Joi.string().allow("", null).optional(),
