@@ -28,7 +28,9 @@ const { judgeAadhaarText } = require("../utils/aadhaar_card_text");
  * Everything runs here, offline: ZXing for the QR, tesseract.js with its
  * English model bundled as a package (no CDN, no per-use charge).
  *
- * Returns `{ ok, method, last4, reason }`.
+ * Returns `{ ok, method, last4, reason, text, qr }`. `text` is what OCR read
+ * (so the screen can fill the number and details without running OCR on a
+ * phone) and `qr` the Secure QR's own text when one was read and verified.
  */
 const MAX_EDGE = 2000;
 
@@ -105,7 +107,11 @@ class AadhaarDocumentCheck {
         const keys = this.getKeys ? await this.getKeys().catch(() => []) : [];
         if (keys.length) {
           if (secureQr.verifySignature(parsed, keys.map((k) => k.key)) >= 0) {
-            return { ok: true, method: "secure_qr", last4: parsed.aadhaar_last4, reason: null };
+            // Proven by the QR. One OCR pass as well, for the full number,
+            // which the QR does not carry.
+            const buffer = await image.getBufferAsync(Jimp.MIME_PNG);
+            const text = await this.readText(buffer).catch(() => "");
+            return { ok: true, method: "secure_qr", last4: parsed.aadhaar_last4, reason: null, text, qr: qrText };
           }
           return { ok: false, method: "secure_qr", last4: null, reason: "qr_not_genuine" };
         }
@@ -117,8 +123,9 @@ class AadhaarDocumentCheck {
     for (const turn of [0, 90, 270, 180]) {
       const img = turn ? image.clone().rotate(turn) : image;
       const buffer = await img.getBufferAsync(Jimp.MIME_PNG);
-      const verdict = judgeAadhaarText(await this.readText(buffer));
-      if (verdict.ok) return { ok: true, method: "ocr", last4: verdict.last4, reason: null };
+      const text = await this.readText(buffer);
+      const verdict = judgeAadhaarText(text);
+      if (verdict.ok) return { ok: true, method: "ocr", last4: verdict.last4, reason: null, text, qr: null };
     }
     return { ok: false, method: null, last4: null, reason: "not_aadhaar" };
   }

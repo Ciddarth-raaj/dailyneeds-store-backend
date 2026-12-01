@@ -95,7 +95,16 @@ class EmployeeAadhaarCopyUsecase {
    */
   async checkOnly(file) {
     const { verdict } = await this._inspect(file);
-    return { ok: true, method: verdict.method, last4: verdict.last4 };
+    // What was read is handed back, so the screen fills the Aadhaar number
+    // and details without running OCR itself (slow on a phone). It goes only
+    // to the person who just sent this photo.
+    return {
+      ok: true,
+      method: verdict.method,
+      last4: verdict.last4,
+      ocr_text: verdict.text || "",
+      qr_data: verdict.qr || null,
+    };
   }
 
   /** Type, size, and is-it-an-Aadhaar. Throws an AadhaarCopyError saying what is wrong. */

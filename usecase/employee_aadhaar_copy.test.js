@@ -154,7 +154,13 @@ test("check-only runs the same checks and stores nothing", async () => {
   const storage = fakeStorage();
   const repo = fakeRepo();
   const ok = mk(repo, storage, sniffAs("image/jpeg"), { check: { check: async () => ({ ok: true, method: "ocr", last4: "0124" }) } });
-  assert.deepStrictEqual(await ok.checkOnly({ path: "/tmp/x", size: 10 }), { ok: true, method: "ocr", last4: "0124" });
+  assert.deepStrictEqual(await ok.checkOnly({ path: "/tmp/x", size: 10 }), {
+    ok: true,
+    method: "ocr",
+    last4: "0124",
+    ocr_text: "",
+    qr_data: null,
+  });
   const no = mk(repo, storage, sniffAs("image/jpeg"), { check: { check: async () => ({ ok: false, reason: "not_aadhaar" }) } });
   await assert.rejects(() => no.checkOnly({ path: "/tmp/x", size: 10 }), /does not look like an Aadhaar/);
   await assert.rejects(() => ok.checkOnly({ path: "/tmp/x", size: 0 }), /empty/);

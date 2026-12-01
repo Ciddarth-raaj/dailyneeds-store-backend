@@ -49,7 +49,10 @@ test("a photographed card passes by its printed text - upright or sideways", { t
   const lines = ["GOVERNMENT OF INDIA", "BALAJI R", "DOB: 05/06/1995", "MALE", "2345 6789 0124"];
   for (const rotate of [0, 90]) {
     const verdict = await check.check(await textImage(lines, `card-${rotate}.png`, { rotate }));
-    assert.deepStrictEqual(verdict, { ok: true, method: "ocr", last4: "0124", reason: null });
+    assert.strictEqual(verdict.ok, true);
+    assert.strictEqual(verdict.method, "ocr");
+    assert.strictEqual(verdict.last4, "0124");
+    assert.match(verdict.text, /2345 6789 0124/, "what was read is handed back");
   }
 });
 
@@ -64,12 +67,12 @@ test("anything else is refused", { timeout: 60000 }, async () => {
 
 test("a genuine Secure QR in the image is proof; a forged one is refused outright", { timeout: 60000 }, async () => {
   const check = createCheck({ getKeys: keys });
-  assert.deepStrictEqual(await check.check(await qrImage(buildQr(), "qr.png")), {
-    ok: true,
-    method: "secure_qr",
-    last4: "0124",
-    reason: null,
-  });
+  const qrText = buildQr();
+  const genuine = await check.check(await qrImage(qrText, "qr.png"));
+  assert.strictEqual(genuine.ok, true);
+  assert.strictEqual(genuine.method, "secure_qr");
+  assert.strictEqual(genuine.last4, "0124");
+  assert.strictEqual(genuine.qr, qrText, "the QR read is handed back for step 2");
   const forged = await check.check(await qrImage(buildQr({ key: stranger.privateKey }), "forged.png"));
   assert.strictEqual(forged.ok, false);
   assert.strictEqual(forged.reason, "qr_not_genuine");
