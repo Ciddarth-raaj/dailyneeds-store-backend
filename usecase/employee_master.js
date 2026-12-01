@@ -430,11 +430,18 @@ class EmployeeMasterUsecase {
             Object.fromEntries(applicable.map((k) => [k, demographic[k]]))
           );
         }
+        // VERIFIED BY THE QR: UIDAI's own date of birth, gender, address and
+        // father's name REPLACE whatever was typed.
+        const authoritative = attached.authoritative_fields || {};
+        const replaced = Object.keys(authoritative).filter((k) => String(fields[k] ?? "") !== String(authoritative[k]));
+        if (replaced.length) {
+          await this.repo.updateEmployee(tx, employeeId, Object.fromEntries(replaced.map((k) => [k, authoritative[k]])));
+        }
         aadhaar = {
           aadhaar_last4: attached.aadhaar_last4,
           verified_at: attached.verified_at,
           verification_id: verificationId,
-          demographic_fields_applied: [...prefilled, ...applicable],
+          demographic_fields_applied: [...new Set([...prefilled, ...applicable, ...replaced])],
         };
       }
 
@@ -1208,17 +1215,23 @@ class EmployeeMasterUsecase {
         const current = employee[k];
         return current === undefined || current === null || String(current).trim() === "";
       });
-      if (applicable.length) {
-        await this.repo.updateEmployee(
-          tx,
-          employeeId,
-          Object.fromEntries(applicable.map((k) => [k, demographic[k]]))
-        );
+      // VERIFIED BY THE QR: UIDAI's own date of birth, gender, address and
+      // father's name REPLACE what is on the record, blank or not - they
+      // are what the Aadhaar itself says. Other paths only fill blanks.
+      const authoritative = attached.authoritative_fields || {};
+      const replaced = Object.keys(authoritative).filter((k) => String(employee[k] ?? "") !== String(authoritative[k]));
+      const updates = {
+        ...Object.fromEntries(applicable.map((k) => [k, demographic[k]])),
+        ...Object.fromEntries(replaced.map((k) => [k, authoritative[k]])),
+      };
+      if (Object.keys(updates).length) {
+        await this.repo.updateEmployee(tx, employeeId, updates);
       }
 
       this._log(logger.LEVEL.INFO, "AADHAAR-ATTACHED", `employee ${employeeId}: Aadhaar attached after creation`, {
         employeeId,
         actorEmployeeId,
+        replacedByQr: replaced,
       });
 
       return {
@@ -1229,7 +1242,7 @@ class EmployeeMasterUsecase {
           aadhaar_last4: attached.aadhaar_last4,
           verified_at: attached.verified_at,
           verification_id: verificationId,
-          demographic_fields_applied: applicable,
+          demographic_fields_applied: [...new Set([...applicable, ...replaced])],
         },
       };
     });

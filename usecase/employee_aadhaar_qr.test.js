@@ -115,3 +115,43 @@ test("refused before anything is written: no consent, a forged QR, a different A
   await assert.rejects(() => noKeys.verifyQr({ aadhaar_number: AADHAAR, consent_given: true, qr_data: buildQr() }), (e) => e.httpCode === 503);
   assert.strictEqual(repo.created.length, 0);
 });
+
+test("attaching a QR-verified Aadhaar hands back what REPLACES the typed details; other paths replace nothing", async () => {
+  const verification = (provider) => ({
+    verification_id: 5,
+    status: "verified",
+    provider,
+    target_employee_id: null,
+    expires_at: new Date(Date.now() + 60000),
+    consent_given: 1,
+    aadhaar_fingerprint: "f",
+    aadhaar_last4: LAST4,
+    aadhaar_ciphertext: Buffer.from("c"),
+    aadhaar_iv: Buffer.from("i"),
+    aadhaar_auth_tag: Buffer.from("t"),
+    key_version: 1,
+    verified_at: new Date(),
+    demographics_json: JSON.stringify({
+      name: "Balaji R",
+      date_of_birth: "1995-06-05",
+      gender: "M",
+      address: "21/18, Mgr Street, Chennai, 600053",
+      care_of: "S/O: Raja",
+    }),
+  });
+  const repoFor = (provider) => ({
+    lockVerificationForUse: async () => verification(provider),
+    findByFingerprint: async () => null,
+    createIdentity: async () => {},
+    consumeVerification: async () => 1,
+  });
+  const qr = await createUsecase(repoFor("uidai_secure_qr"), null, qrDeps).attachToEmployee({}, 5, 77);
+  assert.deepStrictEqual(qr.authoritative_fields, {
+    dob: "1995-06-05",
+    gender: "M",
+    permanent_address: "21/18, Mgr Street, Chennai, 600053",
+    father_name: "Raja",
+  });
+  const manual = await createUsecase(repoFor("manual_hr"), null, qrDeps).attachToEmployee({}, 5, 77);
+  assert.deepStrictEqual(manual.authoritative_fields, {});
+});

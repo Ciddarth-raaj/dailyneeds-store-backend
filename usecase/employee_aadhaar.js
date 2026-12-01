@@ -5,6 +5,7 @@ const config = require("../config/aadhaar");
 const kycConfig = require("../config/sandbox_kyc");
 const { SandboxError, FAILURE } = require("../services/sandbox_client");
 const secureQr = require("../utils/aadhaar_secure_qr");
+const { qrAuthoritativeFields } = require("../utils/aadhaar_qr_authoritative");
 
 /**
  * Stage 0C / C2 — Aadhaar verification, and what it is for.
@@ -888,6 +889,9 @@ class EmployeeAadhaarUsecase {
       verified_at: v.verified_at,
       name_as_per_aadhaar: verifiedName,
       demographic_fields: EmployeeAadhaarUsecase.mapDemographics(demographics),
+      // Verified by UIDAI's signed QR: these REPLACE what was typed (see
+      // utils/aadhaar_qr_authoritative.js). Empty for every other path.
+      authoritative_fields: v.provider === "uidai_secure_qr" ? qrAuthoritativeFields(demographics) : {},
     };
   }
 
