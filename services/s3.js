@@ -6,8 +6,17 @@ const archiver = require("archiver");
 
 const logger = require("../utils/logger");
 
-const ID = "AKIAQODDYNWIRI3NI54P";
-const SECRET = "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";
+// THE AWS KEY COMES FROM THE SERVER'S ENVIRONMENT, NEVER FROM THIS FILE.
+// A key written here was published with the repository and quarantined by
+// AWS (AWSCompromisedKeyQuarantineV3). Set AWS_ACCESS_KEY_ID and
+// AWS_SECRET_ACCESS_KEY in the server's .env (see .env-sample).
+require("dotenv").config();
+const ID = process.env.AWS_ACCESS_KEY_ID;
+const SECRET = process.env.AWS_SECRET_ACCESS_KEY;
+if (!ID || !SECRET) {
+  // eslint-disable-next-line no-console
+  console.error("services/s3: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not set - S3 uploads and links will fail.");
+}
 const BUCKET_NAME = "dailyneeds-assets-dev";
 // The bucket's region. It only accepts Signature Version 4, which a signed
 // link must use - see `getSignedReadUrl`.

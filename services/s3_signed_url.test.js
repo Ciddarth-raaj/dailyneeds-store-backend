@@ -1,3 +1,7 @@
+// Dummy credentials: signing a link is offline and needs only their shape.
+process.env.AWS_ACCESS_KEY_ID = process.env.AWS_ACCESS_KEY_ID || "AKIATESTTESTTESTTEST";
+process.env.AWS_SECRET_ACCESS_KEY = process.env.AWS_SECRET_ACCESS_KEY || "test-secret-not-real";
+
 const test = require("node:test");
 const assert = require("node:assert");
 const s3 = require("./s3");
