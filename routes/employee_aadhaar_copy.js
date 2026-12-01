@@ -9,7 +9,7 @@ const { MAX_BYTES } = require("../usecase/employee_aadhaar_copy");
  * THE AADHAAR COPY.
  *
  *   GET  /hr/employee/:employee_id/aadhaar-copy      on file? (view_employees)
- *   GET  /hr/employee/:employee_id/aadhaar-copy/url  5-minute signed link (view_employee_sensitive)
+ *   GET  /hr/employee/:employee_id/aadhaar-copy/file the image itself (view_employee_sensitive), never cached
  *   POST /hr/employee/:employee_id/aadhaar-copy      upload, multipart `file` (employee_create OR employee_edit)
  *   POST /hr/aadhaar-copy/check                      is it an Aadhaar? stores nothing (employee_create OR employee_edit)
  *
@@ -110,17 +110,24 @@ class EmployeeAadhaarCopyRoutes {
       }
     );
 
+    // THE COPY ITSELF, straight from the database. No URL to it exists
+    // anywhere, and the browser is told not to keep it.
     router.get(
-      "/employee/:employee_id/aadhaar-copy/url",
+      "/employee/:employee_id/aadhaar-copy/file",
       this.permissions.require(P.VIEW_EMPLOYEE_SENSITIVE),
       scope,
       async (req, res) => {
         try {
-          res.json({ code: 200, ...(await this.usecase.signedUrl(id(req))) });
+          const { contentType, buffer } = await this.usecase.file(id(req));
+          res.setHeader("Content-Type", contentType || "image/jpeg");
+          res.setHeader("Content-Length", buffer.length);
+          res.setHeader("Cache-Control", "no-store, private");
+          res.setHeader("Content-Disposition", `inline; filename="aadhaar-copy-${id(req)}.jpg"`);
+          res.end(buffer);
         } catch (err) {
           this._fail(res, err);
+          res.end();
         }
-        res.end();
       }
     );
 

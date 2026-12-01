@@ -81,6 +81,13 @@ const signer = new AWS.S3({
   signatureVersion: "v4",
 });
 
+/** A private object's bytes (Aadhaar copies uploaded before they moved into the database). */
+const getObjectBuffer = (key) =>
+  s3
+    .getObject({ Bucket: BUCKET_NAME, Key: key })
+    .promise()
+    .then((r) => r.Body);
+
 /** A link to a private object that stops working after `expiresSeconds`. */
 const getSignedReadUrl = (key, expiresSeconds = 300) =>
   signer.getSignedUrlPromise("getObject", {
@@ -433,6 +440,7 @@ module.exports = {
   uploadFile: uploadFile,
   uploadPrivateFile: uploadPrivateFile,
   getSignedReadUrl: getSignedReadUrl,
+  getObjectBuffer: getObjectBuffer,
   deleteFileByKey: deleteFileByKey,
   deleteFileByUrl: deleteFileByUrl,
   createFolderZipInTmp: createFolderZipInTmp,

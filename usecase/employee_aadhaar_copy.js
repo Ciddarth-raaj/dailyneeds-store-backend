@@ -1,4 +1,4 @@
-const crypto = require("crypto");
+const Jimp = require("jimp");
 
 /**
  * THE AADHAAR COPY - a scan or photo of the employee's Aadhaar card.
@@ -12,15 +12,27 @@ const crypto = require("crypto");
  * with a reason. When the employee already has a VERIFIED Aadhaar, the copy's
  * last four digits must be the same, so nobody else's card can be filed.
  *
- * PRIVATE. The file is stored as a private S3 object under
- * `employee-aadhaar/<employee_id>/`, with a random name, and only its KEY is
- * recorded. Nobody is handed a permanent URL: `signedUrl` issues a link that
- * expires in five minutes, and the route that calls it requires
- * view_employee_sensitive. Whether a copy is on file - yes/no and when - is
- * not sensitive and is readable by anyone who can see the employee.
+ * PRIVATE, AND IN THE DATABASE. The copy is compressed to a JPEG (longest
+ * side 1600px - still readable, a few hundred KB) and stored in
+ * `employee_aadhaar_copy.file_data`. It is never put on S3 and never has a
+ * URL of its own: `file` hands the bytes to a route that requires
+ * view_employee_sensitive. Copies uploaded earlier, while they were kept on
+ * S3, are still read from there. Whether a copy is on file - yes/no and
+ * when - is not sensitive and is readable by anyone who can see the
+ * employee.
  */
 const MAX_BYTES = 10 * 1024 * 1024;
-const SIGNED_URL_SECONDS = 300;
+const STORED_MAX_EDGE = 1600;
+const STORED_QUALITY = 80;
+
+/** The copy as stored: a JPEG, at most 1600px on its longest side. */
+async function compressToJpeg(filePath) {
+  const image = await Jimp.read(filePath);
+  if (Math.max(image.bitmap.width, image.bitmap.height) > STORED_MAX_EDGE) {
+    image.scaleToFit(STORED_MAX_EDGE, STORED_MAX_EDGE);
+  }
+  return image.quality(STORED_QUALITY).getBufferAsync(Jimp.MIME_JPEG);
+}
 // Images only: the content of a PDF (often a password-protected e-Aadhaar)
 // cannot be checked, and an upload that cannot be checked is not accepted.
 const ALLOWED = {
@@ -55,9 +67,14 @@ class EmployeeAadhaarCopyUsecase {
    * @param check  `{ check(path) => { ok, method, last4, reason } }` - is it an Aadhaar?
    * @param getVerifiedLast4  `(employeeId) => last4 | null` - the employee's verified Aadhaar, if any
    */
-  constructor(repo, storage, sniff, { check = null, getVerifiedLast4 = null } = {}) {
+  /**
+   * @param storage  `{ getObjectBuffer(key) }` - only to read copies uploaded
+   *                 before copies moved into the database
+   */
+  constructor(repo, storage, sniff, { check = null, getVerifiedLast4 = null, compress = compressToJpeg } = {}) {
     this.repo = repo;
     this.storage = storage;
+    this.compress = compress;
     this.sniff = sniff;
     this.documentCheck = check;
     this.getVerifiedLast4 = getVerifiedLast4;
@@ -103,7 +120,7 @@ class EmployeeAadhaarCopyUsecase {
 
   /** `file` is `{ path, size }` from the multipart parser. */
   async upload(employeeId, file, { actorEmployeeId = null } = {}) {
-    const { mime, ext, verdict } = await this._inspect(file);
+    const { verdict } = await this._inspect(file);
     if (this.getVerifiedLast4 && verdict.last4) {
       const verified = await this.getVerifiedLast4(Number(employeeId));
       if (verified && String(verified) !== String(verdict.last4)) {
@@ -113,13 +130,12 @@ class EmployeeAadhaarCopyUsecase {
       }
     }
 
-    const key = `employee-aadhaar/${Number(employeeId)}/${crypto.randomBytes(16).toString("hex")}.${ext}`;
-    await this.storage.uploadPrivateFile(file.path, key, mime);
+    const stored = await this.compress(file.path);
     await this.repo.insert({
       employeeId: Number(employeeId),
-      s3Key: key,
-      contentType: mime,
-      fileSize: file.size,
+      fileData: stored,
+      contentType: "image/jpeg",
+      fileSize: stored.length,
       uploadedBy: actorEmployeeId,
       checkMethod: verdict.method,
       aadhaarLast4: verdict.last4,
@@ -127,12 +143,26 @@ class EmployeeAadhaarCopyUsecase {
     return this.status(employeeId);
   }
 
-  async signedUrl(employeeId) {
-    const row = await this.repo.latest(employeeId);
+  /** The newest copy's bytes and type, for the route that serves it. */
+  async file(employeeId) {
+    const row = await this.repo.latestFile(employeeId);
     if (!row) throw new AadhaarCopyError("No Aadhaar copy is on file for this employee.", 404);
-    const url = await this.storage.getSignedReadUrl(row.s3_key, SIGNED_URL_SECONDS);
-    return { url, expires_in: SIGNED_URL_SECONDS, content_type: row.content_type };
+    if (row.file_data && row.file_data.length) {
+      return { contentType: row.content_type || "image/jpeg", buffer: Buffer.from(row.file_data) };
+    }
+    if (row.s3_key && this.storage && this.storage.getObjectBuffer) {
+      try {
+        return { contentType: row.content_type, buffer: await this.storage.getObjectBuffer(row.s3_key) };
+      } catch (err) {
+        throw new AadhaarCopyError(
+          "This Aadhaar copy was uploaded before copies moved into the database, and S3 cannot be read right now. Upload it again with Replace copy.",
+          503
+        );
+      }
+    }
+    throw new AadhaarCopyError("The Aadhaar copy could not be read. Upload it again with Replace copy.", 404);
   }
+
 }
 
 module.exports = (repo, storage, sniff, options) => new EmployeeAadhaarCopyUsecase(repo, storage, sniff, options);
