@@ -148,7 +148,7 @@ function fakeTemplateRepo() {
       return id;
     },
     listVisible: async (dataset, actor) =>
-      [...rows.values()].filter((t) => t.dataset_key === dataset && (t.is_system || t.is_shared || t.owner_user_id === actor.userId)),
+      [...rows.values()].filter((t) => t.dataset_key === dataset && (t.is_system || t.is_shared || t.owner_user_id === actor.userId || actor.isAdmin === true)),
     findById: async (id) => (rows.has(Number(id)) ? { ...rows.get(Number(id)) } : null),
     create: async (t) => {
       const id = next++;
@@ -289,6 +289,21 @@ describe("templates", () => {
     const back = await service.setTemplateSharing(EXPORTER, mine.template_id, false);
     assert.equal(back.is_shared, 0, "the owner may always stop sharing");
     assert.ok(!(await service.listTemplates(other, "BANK")).some((t) => t.template_id === mine.template_id));
+  });
+
+  it("an admin sees every user's personal template, and may run and copy it but not change it", async () => {
+    const mine = await service.createTemplate(EXPORTER, { report_type: "BANK", template_name: "Private", field_keys: ["employee_id", "net_pay"] });
+    assert.ok(!(await service.listTemplates(reader([], 99), "BANK")).some((t) => t.template_id === mine.template_id));
+    const admin = { userId: 1, employeeId: 10, isAdmin: true, permissions: [] };
+    const seen = (await service.listTemplates(admin, "BANK")).find((t) => t.template_id === mine.template_id);
+    assert.ok(seen, "admin sees it");
+    assert.equal(seen.is_owner, false);
+    assert.equal(seen.permissions.canRun, true);
+    assert.equal(seen.permissions.canCopy, true);
+    assert.equal(seen.permissions.canEdit, false);
+    await assert.rejects(service.deleteTemplate(admin, mine.template_id), (e) => e.code === "TEMPLATE_FORBIDDEN");
+    const copy = await service.duplicateTemplate(admin, mine.template_id, "Admin copy");
+    assert.equal(copy.is_owner, true);
   });
 
   it("a shared template with a sensitive column shows it only to readers who may see it", async () => {

@@ -46,6 +46,9 @@ const isOwner = (template, actor) =>
       Number(template.owner_user_id) === Number(actor.userId)
   );
 
+/** Administrators see every template, personal ones included. */
+const isAdmin = (actor) => Boolean(actor && actor.isAdmin === true);
+
 /**
  * What this actor may do with this template.
  *
@@ -65,8 +68,11 @@ function templatePermissions(template, actor) {
 
   const owner = isOwner(template, actor);
   if (kind === TEMPLATE_KIND.PERSONAL) {
-    // Not visible to anyone else at all, so every verb turns on ownership.
-    return { canRun: owner, canEdit: owner, canDelete: owner, canCopy: owner, kind };
+    // Not visible to anyone else except an administrator, who sees every
+    // template by default. An admin may run and copy somebody else's personal
+    // template, but editing or deleting it stays with the owner.
+    const admin = isAdmin(actor);
+    return { canRun: owner || admin, canEdit: owner, canDelete: owner, canCopy: owner || admin, kind };
   }
 
   // Shared: others may run it and take a copy, but the original is the
@@ -79,7 +85,7 @@ function templatePermissions(template, actor) {
 const canSeeTemplate = (template, actor) => {
   const kind = kindOf(template);
   if (kind === TEMPLATE_KIND.SYSTEM || kind === TEMPLATE_KIND.SHARED) return true;
-  return isOwner(template, actor);
+  return isOwner(template, actor) || isAdmin(actor);
 };
 
 /** A copy is always a fresh PERSONAL template owned by whoever copied it. */
@@ -216,6 +222,7 @@ module.exports = {
   TEMPLATE_KIND,
   kindOf,
   isOwner,
+  isAdmin,
   templatePermissions,
   canSeeTemplate,
   buildCopy,

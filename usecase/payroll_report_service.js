@@ -403,6 +403,7 @@ class PayrollReportService {
       is_shared: Number(template.is_shared),
       is_system: Number(template.is_system),
       is_default: defaults[type.key] === template.template_id,
+      is_owner: rules.isOwner(template, actor),
       permissions: rules.templatePermissions(template, actor),
       updated_at: template.updated_at,
     };

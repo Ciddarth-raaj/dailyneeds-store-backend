@@ -100,13 +100,15 @@ class ReportTemplateRepository {
     const userId = actor && actor.userId !== undefined && actor.userId !== null
       ? Number(actor.userId)
       : null;
+    // Administrators see every template, personal ones included.
+    const admin = actor && actor.isAdmin === true ? 1 : 0;
     return this._query(
       "LIST-VISIBLE",
       `SELECT * FROM report_template
         WHERE dataset_key = ?
-          AND (is_system = 1 OR is_shared = 1 OR owner_user_id <=> ?)
+          AND (is_system = 1 OR is_shared = 1 OR owner_user_id <=> ? OR ? = 1)
         ORDER BY is_system DESC, template_name ASC`,
-      [datasetKey, userId]
+      [datasetKey, userId, admin]
     ).then((rows) => rows.map(present));
   }
 
