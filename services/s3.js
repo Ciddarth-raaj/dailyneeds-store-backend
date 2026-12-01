@@ -9,6 +9,9 @@ const logger = require("../utils/logger");
 const ID = "AKIAQODDYNWIRI3NI54P";
 const SECRET = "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";
 const BUCKET_NAME = "dailyneeds-assets-dev";
+// The bucket's region. It only accepts Signature Version 4, which a signed
+// link must use - see `getSignedReadUrl`.
+const BUCKET_REGION = "ap-south-1";
 
 const FILE_PERMISSION = "public-read";
 
@@ -64,9 +67,23 @@ const uploadPrivateFile = (filePath, key, contentType) =>
     .promise()
     .then(() => key);
 
+/**
+ * Signs links to private objects. Its own client, because the bucket
+ * (ap-south-1) refuses anything but Signature Version 4 - "The authorization
+ * mechanism you have provided is not supported. Please use AWS4-HMAC-SHA256"
+ * - and the shared client above, which has no region or signature version
+ * set, signs links the old way. Uploads are left exactly as they were.
+ */
+const signer = new AWS.S3({
+  accessKeyId: ID,
+  secretAccessKey: SECRET,
+  region: BUCKET_REGION,
+  signatureVersion: "v4",
+});
+
 /** A link to a private object that stops working after `expiresSeconds`. */
 const getSignedReadUrl = (key, expiresSeconds = 300) =>
-  s3.getSignedUrlPromise("getObject", {
+  signer.getSignedUrlPromise("getObject", {
     Bucket: BUCKET_NAME,
     Key: key,
     Expires: expiresSeconds,
