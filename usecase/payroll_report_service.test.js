@@ -276,6 +276,21 @@ describe("templates", () => {
     assert.equal(repo.state.defaults.size, 0, "a deleted template stops being anybody's default");
   });
 
+  it("shares and unshares an existing template without touching its structure", async () => {
+    const mine = await service.createTemplate(EXPORTER, { report_type: "BANK", template_name: "Mine", field_keys: ["employee_id", "net_pay"] });
+    await assert.rejects(service.setTemplateSharing(EXPORTER, mine.template_id, true), (e) => e.code === "SHARING_FORBIDDEN");
+    const sharer = reader(["export_reports", "manage_shared_report_templates"]);
+    const shared = await service.setTemplateSharing(sharer, mine.template_id, true);
+    assert.equal(shared.is_shared, 1);
+    assert.deepEqual(shared.field_keys, ["employee_id", "net_pay"]);
+    const other = reader([], 99);
+    assert.ok((await service.listTemplates(other, "BANK")).some((t) => t.template_id === mine.template_id), "visible to others once shared");
+    await assert.rejects(service.setTemplateSharing(other, mine.template_id, false), (e) => e.code === "TEMPLATE_FORBIDDEN");
+    const back = await service.setTemplateSharing(EXPORTER, mine.template_id, false);
+    assert.equal(back.is_shared, 0, "the owner may always stop sharing");
+    assert.ok(!(await service.listTemplates(other, "BANK")).some((t) => t.template_id === mine.template_id));
+  });
+
   it("a shared template with a sensitive column shows it only to readers who may see it", async () => {
     templates.seedSystem({ template_name: "PF Working", dataset_key: "PAYROLL_EPF", field_keys: ["employee_id", "uan", "epf_wages"], filters: {} });
     const plain = await service.listTemplates(EXPORTER, "EPF");
