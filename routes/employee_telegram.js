@@ -279,6 +279,33 @@ class EmployeeTelegramRoutes {
       }
     );
 
+    /**
+     * SEND THE JOIN LINKS TO THE EMPLOYEE'S OWN TELEGRAM: one bot message
+     * with a Join button per group they are not in yet. The same keys and
+     * branch scope as a single join link; the body must be empty; no link
+     * comes back in the response.
+     */
+    r.post(
+      "/employee/:employee_id/telegram/groups/send-join-links",
+      gate.require(P.EMPLOYEE_CREATE, P.EMPLOYEE_EDIT),
+      this.branchScope.requireEmployeeInScope(),
+      async (req, res) => {
+        try {
+          const employeeId = this._employeeId(req, res);
+          if (employeeId === null) return;
+
+          const isValid = Joi.validate(req.body || {}, Joi.object().keys({}).unknown(false));
+          if (isValid.error !== null) throw isValid.error;
+
+          const employee = await this.mappingRepo.getEmployeeForMatching(employeeId);
+          res.json(await this.membership.sendJoinLinks(employeeId, employee, { actorUserId: this._actorUserId(req) }));
+        } catch (err) {
+          this._fail(res, err);
+        }
+        res.end();
+      }
+    );
+
     this._managedMembershipRoute(r, gate);
   }
 

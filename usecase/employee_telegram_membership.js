@@ -12,6 +12,7 @@ const {
 const {
   MEMBERSHIP_STATUS,
   JOIN_LINK_TTL_MS,
+  JOIN_LINK_DM_TTL_MS,
   MEMBERSHIP_MESSAGES,
   ATTEMPT_STATUS,
   GROUP_READINESS,
@@ -329,7 +330,7 @@ class EmployeeTelegramMembershipUsecase {
    * credential; it appears in this response and in no log, no database
    * column and no later read.
    */
-  async createJoinLink(employeeId, telegramGroupId, employee, { actorUserId = null } = {}) {
+  async createJoinLink(employeeId, telegramGroupId, employee, { actorUserId = null, ttlMs = JOIN_LINK_TTL_MS } = {}) {
     const identity = await this.identityRepo.getActiveIdentityByEmployee(employeeId);
     if (!identity) throw validationError(MEMBERSHIP_MESSAGES.NOT_CONNECTED);
 
@@ -367,7 +368,7 @@ class EmployeeTelegramMembershipUsecase {
     // the group, and `getGroups` already records that state. `null` - the
     // check failed - is never cached by anything.
 
-    const expiresAt = new Date(this.now().getTime() + JOIN_LINK_TTL_MS);
+    const expiresAt = new Date(this.now().getTime() + ttlMs);
     let link;
     try {
       link = await this.telegram.createChatInviteLink(group.chat_id, {
@@ -406,8 +407,66 @@ class EmployeeTelegramMembershipUsecase {
       // ONCE. Never logged, never stored, never returned again.
       invite_link: inviteUrl,
       expires_at: expiresAt,
-      expires_in_minutes: Math.round(JOIN_LINK_TTL_MS / 60000),
+      expires_in_minutes: Math.round(ttlMs / 60000),
     };
+  }
+
+  /**
+   * SEND THE JOIN LINKS TO THE EMPLOYEE'S OWN TELEGRAM - the easy way in.
+   *
+   * One message from the bot in the employee's private chat, with a "Join"
+   * button per required group they are not yet in. They tap each; the join
+   * request is approved exactly as for a link shown on screen (only for
+   * their own Telegram account). Links last 24 hours, since the message may
+   * be opened later. Each link is issued through `createJoinLink`, so every
+   * rule there - required, ready, not already joined - applies unchanged.
+   *
+   * The links go into Telegram only; none is returned, logged or stored.
+   */
+  async sendJoinLinks(employeeId, employee, { actorUserId = null } = {}) {
+    const identity = await this.identityRepo.getActiveIdentityByEmployee(employeeId);
+    if (!identity) throw validationError(MEMBERSHIP_MESSAGES.NOT_CONNECTED);
+    if (!identity.private_chat_id) {
+      throw validationError("The employee has no chat with the bot yet. Ask them to open the bot in Telegram and press Start, then try again.");
+    }
+
+    const required = await this.requiredGroups(employee);
+    const buttons = [];
+    const failed = [];
+    let alreadyJoined = 0;
+    for (const group of required) {
+      try {
+        const res = await this.createJoinLink(employeeId, group.telegram_group_id, employee, {
+          actorUserId,
+          ttlMs: JOIN_LINK_DM_TTL_MS,
+        });
+        if (res.already_joined) alreadyJoined += 1;
+        else if (res.invite_link) {
+          buttons.push([{ text: `Join ${group.group_name || "group"}`.slice(0, 60), url: res.invite_link }]);
+        }
+      } catch (err) {
+        failed.push({ group_name: group.group_name || null, msg: (err && err.message) || "not available" });
+      }
+    }
+
+    if (!buttons.length) {
+      return { code: 200, sent: 0, already_joined: alreadyJoined, failed };
+    }
+
+    const text =
+      "Daily Needs - join your work groups\n\n" +
+      "Tap each button below to join. You will be let in automatically.\n" +
+      "These links work only for your Telegram account and expire in 24 hours.";
+    try {
+      await this.telegram.sendMessage(identity.private_chat_id, text, {
+        parseMode: null,
+        disableNotification: false,
+        replyMarkup: { inline_keyboard: buttons },
+      });
+    } catch (err) {
+      throw validationError("The message could not be sent on Telegram. Use the Join buttons on this screen instead.");
+    }
+    return { code: 200, sent: buttons.length, already_joined: alreadyJoined, failed };
   }
 }
 

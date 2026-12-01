@@ -141,6 +141,10 @@ const PRESENT_MEMBER_STATUSES = [
 
 /** How long an issued invite link is good for. */
 const JOIN_LINK_TTL_MS = 15 * 60 * 1000;
+// Links SENT to the employee's own Telegram chat last a day: they may open
+// the message later, and each link still works only for their account (the
+// join request is approved only for the connected employee).
+const JOIN_LINK_DM_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Why a join request was not approved. Recorded, never sent to the person in
@@ -180,6 +184,7 @@ module.exports = {
   TELEGRAM_MEMBER_STATUS,
   PRESENT_MEMBER_STATUSES,
   JOIN_LINK_TTL_MS,
+  JOIN_LINK_DM_TTL_MS,
   JOIN_REFUSAL,
   MEMBERSHIP_MESSAGES,
 };

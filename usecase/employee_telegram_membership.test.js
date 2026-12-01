@@ -577,3 +577,54 @@ describe("PHASE 3B REMOVES NOBODY", () => {
     assert.deepEqual(forbidden, []);
   });
 });
+
+/* =========================================== the links SENT to the employee */
+
+describe("send join links: one bot message in the employee's own chat", () => {
+  const ecr = group(1, "ECR Team");
+  const hr = group(2, "HR Hub");
+  const withSend = (over = {}) => {
+    const built = build({
+      mappings: [mapping(1, 1, "OUTLET", 5, ecr), mapping(2, 2, "ALL_EMPLOYEES", 0, hr)],
+      identity: { employee_id: 42, employee_telegram_id: 900, telegram_user_id: 555001, private_chat_id: 777 },
+      ...over,
+    });
+    built.sent = [];
+    built.usecase.telegram.sendMessage = async (chatId, text, options) => {
+      built.sent.push({ chatId, text, options });
+      if (over.sendThrows) throw new Error("blocked");
+      return { code: 200 };
+    };
+    return built;
+  };
+
+  it("sends one Join button per group not yet joined, to the private chat, with 24-hour links", async () => {
+    const { usecase, sent, calls } = withSend();
+    const out = await usecase.sendJoinLinks(42, emp());
+    assert.deepEqual({ sent: out.sent, already_joined: out.already_joined, failed: out.failed }, { sent: 2, already_joined: 0, failed: [] });
+    assert.equal(sent.length, 1, "ONE message, not one per group");
+    assert.equal(sent[0].chatId, 777);
+    const rows = sent[0].options.replyMarkup.inline_keyboard;
+    assert.deepEqual(rows.map((r) => r[0].text).sort(), ["Join ECR Team", "Join HR Hub"]);
+    assert.ok(rows.every((r) => r[0].url === INVITE));
+    for (const a of calls.issued) assert.equal(a.expiresAt.getTime() - NOW.getTime(), 24 * 60 * 60 * 1000);
+    assert.ok(!JSON.stringify(out).includes(INVITE), "no link comes back in the response");
+  });
+
+  it("already a member everywhere: nothing is sent", async () => {
+    const { usecase, sent } = withSend({ isMember: true });
+    const out = await usecase.sendJoinLinks(42, emp());
+    assert.equal(out.sent, 0);
+    assert.equal(out.already_joined, 2);
+    assert.equal(sent.length, 0);
+  });
+
+  it("not connected, no bot chat, or Telegram refusing the message are said plainly", async () => {
+    await assert.rejects(() => withSend({ identity: null }).usecase.sendJoinLinks(42, emp()));
+    await assert.rejects(
+      () => withSend({ identity: { employee_id: 42, employee_telegram_id: 900, telegram_user_id: 1, private_chat_id: null } }).usecase.sendJoinLinks(42, emp()),
+      /press Start/
+    );
+    await assert.rejects(() => withSend({ sendThrows: true }).usecase.sendJoinLinks(42, emp()), /could not be sent/);
+  });
+});
