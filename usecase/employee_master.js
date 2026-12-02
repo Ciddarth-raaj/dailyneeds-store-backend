@@ -155,6 +155,20 @@ function resignBlockedMessage(employeeId, blockers) {
 }
 
 /**
+ * "Employee 2308 cannot be resigned while attendance is not regularised: 2 days
+ * with a missing punch (2026-11-03, 2026-11-10). Raise a regularisation for
+ * each and get it approved first."
+ */
+function unregularisedMessage(employeeId, dates) {
+  const shown = dates.slice(0, 10).join(", ") + (dates.length > 10 ? `, and ${dates.length - 10} more` : "");
+  return (
+    `Employee ${employeeId} cannot be resigned while attendance is not regularised: ` +
+    `${dates.length} ${dates.length === 1 ? "day" : "days"} with a missing punch (${shown}). ` +
+    `Raise a regularisation for each and get it approved first.`
+  );
+}
+
+/**
  * C2 has no scheduler. A transition dated in the future would either have to
  * be applied now - which would be a lie - or held somewhere until it came
  * due, which is machinery this system does not have. It is refused, clearly.
@@ -208,6 +222,13 @@ class EmployeeMasterUsecase {
      * themselves the moment the employee exists.
      */
     this.onEmployeeCreated = null;
+    /**
+     * OPTIONAL: `(employeeId, lastWorkingDate) => Promise<string[]>`, the
+     * missing-attendance days nobody has regularised (see
+     * `usecase/resign_missing_attendance.js`). server.js wires it; while it
+     * is null nothing is checked.
+     */
+    this.unregularisedDays = null;
     /**
      * Phase 3C, OPTIONAL. Given a queue repository, every employee change
      * that can move somebody between Telegram groups enqueues a
@@ -957,6 +978,17 @@ class EmployeeMasterUsecase {
   async resignEmployee(employeeId, input, { actorEmployeeId = null } = {}) {
     const endedOn = effectiveDate(input.resignation_date, "resignation_date");
     rejectFutureDate(endedOn, "resignation_date");
+
+    // NO UNREGULARISED ATTENDANCE. A heavy read over the attendance batch, so
+    // it runs before the transaction rather than inside it holding the lock.
+    if (typeof this.unregularisedDays === "function") {
+      const dates = await this.unregularisedDays(employeeId, endedOn);
+      if (dates && dates.length > 0) {
+        const err = new ConflictError(unregularisedMessage(employeeId, dates));
+        err.detail = { error: "RESIGN_BLOCKED_MISSING_ATTENDANCE" };
+        throw err;
+      }
+    }
 
     return this.repo.withTransaction(async (tx) => {
       const employee = await this.repo.lockEmployee(tx, employeeId);

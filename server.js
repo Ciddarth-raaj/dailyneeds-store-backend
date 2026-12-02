@@ -834,6 +834,12 @@ class Server {
       this.attendanceMissingRepo,
       this.attendanceDashboardUsecase
     );
+    // Resign is refused while any missing-attendance day is unregularised -
+    // the report's own rule, payroll-locked months excluded.
+    this.employeeMasterUsecase.unregularisedDays = require("./usecase/resign_missing_attendance")({
+      attendanceMissingUsecase: this.attendanceMissingUsecase,
+      findPayrollLockedPeriods: (rows) => this.attendanceCalculationUsecase.findPayrollLockedPeriods(rows),
+    });
     // SHIFT CHANGE ELIGIBILITY - HR's view of the employee's own rule.
     //
     // "Can Raise Shift Change?" is decided by

@@ -703,6 +703,33 @@ describe("Resign", () => {
     assert.equal(world.employees.get(employee_id).status, 0);
   });
 
+  it("is refused while a missing-attendance day is unregularised, listing the dates, and writes nothing", async () => {
+    const { world, uc } = build();
+    const { employee_id } = await uc.createEmployee({ ...VALID });
+    const asked = [];
+    uc.unregularisedDays = async (id, on) => {
+      asked.push([id, on]);
+      return ["2024-05-03", "2024-05-10"];
+    };
+    const before = world.snapshot();
+    const err = await uc
+      .resignEmployee(employee_id, { resignation_date: "2024-05-31" })
+      .then(() => null, (e) => e);
+    assert.ok(err, "refused");
+    assert.equal(err.httpCode, 409);
+    assert.equal(
+      err.message,
+      `Employee ${employee_id} cannot be resigned while attendance is not regularised: ` +
+        "2 days with a missing punch (2024-05-03, 2024-05-10). Raise a regularisation for each and get it approved first."
+    );
+    assert.deepEqual(asked, [[employee_id, "2024-05-31"]]);
+    assert.equal(world.snapshot(), before, "nothing was written");
+    assert.equal(world.employees.get(employee_id).status, 1, "still employed");
+
+    uc.unregularisedDays = async () => [];
+    assert.equal((await uc.resignEmployee(employee_id, { resignation_date: "2024-05-31" })).code, 200);
+  });
+
   it("the blocker query reads PENDING attendance requests and PENDING salary for this employee only", () => {
     const repoSrc = fs.readFileSync(path.join(__dirname, "..", "repository", "employee_master.js"), "utf8");
     const body = repoSrc.slice(repoSrc.indexOf("async findResignBlockers"), repoSrc.indexOf("async markRejoined"));
