@@ -220,6 +220,11 @@ module.exports = {
   // (user_type 2 bypass) until a designation is granted it deliberately.
   EMPLOYEE_JOINING_DATE_HISTORICAL_CORRECTION: "employee_joining_date_historical_correction",
 
+  // RESIGNATION-DATE CORRECTION. HR only: fixes a wrongly entered resignation
+  // date of an employee who has left. Declared by its migration and granted
+  // to NOBODY, so administrators only until HR's designation is granted it.
+  EMPLOYEE_RESIGNATION_DATE_CORRECTION: "employee_resignation_date_correction",
+
   EDIT_PAYMENT_DETAILS: "edit_payment_details",
   EDIT_STATUTORY_DETAILS: "edit_statutory_details",
 
