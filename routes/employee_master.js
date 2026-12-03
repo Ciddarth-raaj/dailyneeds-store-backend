@@ -582,13 +582,13 @@ class EmployeeMasterRoutes {
     /* ---------------------------------------------- resignation date */
     /**
      * Correcting a wrongly entered resignation date of an employee who has
-     * already resigned. `employee_resign`: whoever may record a resignation
-     * may correct its date. Refused when the salary of the month either date
-     * touches is already processed - see the usecase.
+     * already resigned. HR only: `employee_resignation_date_correction`.
+     * Refused when the salary of the month either date touches is already
+     * processed - see the usecase.
      */
     router.post(
       "/employee/:employee_id/resignation-date",
-      this.permissions.require(P.EMPLOYEE_RESIGN),
+      this.permissions.require(P.EMPLOYEE_RESIGNATION_DATE_CORRECTION),
       this.branchScope.requireEmployeeInScope(),
       async (req, res) => {
         try {
