@@ -579,6 +579,41 @@ class EmployeeMasterRoutes {
       res.end();
     });
 
+    /* ---------------------------------------------- resignation date */
+    /**
+     * Correcting a wrongly entered resignation date of an employee who has
+     * already resigned. `employee_resign`: whoever may record a resignation
+     * may correct its date. Refused when the salary of the month either date
+     * touches is already processed - see the usecase.
+     */
+    router.post(
+      "/employee/:employee_id/resignation-date",
+      this.permissions.require(P.EMPLOYEE_RESIGN),
+      this.branchScope.requireEmployeeInScope(),
+      async (req, res) => {
+        try {
+          const employeeId = Number(req.params.employee_id);
+          if (!Number.isInteger(employeeId) || employeeId <= 0) {
+            res.json({ code: 422, msg: "employee_id must be a positive integer" });
+            res.end();
+            return;
+          }
+          const isValid = Joi.validate(req.body, {
+            resignation_date: Joi.string().required(),
+            correction_reason: Joi.string().trim().max(500).required(),
+          });
+          if (isValid.error !== null) throw isValid.error;
+
+          res.json(
+            await this.usecase.correctResignationDate(employeeId, req.body, { actorEmployeeId: this._actor(req) })
+          );
+        } catch (err) {
+          this._fail(res, err);
+        }
+        res.end();
+      }
+    );
+
     /* ------------------------------------------------------------ rejoin */
     router.post("/employee/:employee_id/rejoin", this.permissions.require(P.EMPLOYEE_REJOIN), this.branchScope.requireEmployeeInScope(), async (req, res) => {
       try {

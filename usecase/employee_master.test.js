@@ -47,6 +47,9 @@ class World {
     this.inserts = [];
     this.failNextEvent = false;
     this.failNextReconcile = false;
+    this.processedMonths = new Set(); // "employee:year:month"
+    this.payrunRows = []; // { payrun_employee_id, employee_id, period_year, period_month, resignation_date, processed }
+    this.fnfCases = []; // { fnf_settlement_id, employee_id, exit_date, status }
   }
 
   snapshot() {
@@ -157,6 +160,56 @@ function makeMasterRepo(world) {
         world.resignations = world.resignations.filter((x) => x.resignation_id !== r.resignation_id);
       });
       return r.resignation_id;
+    },
+    async isSalaryProcessed(_tx, id, year, month) {
+      return world.processedMonths.has(`${Number(id)}:${year}:${month}`);
+    },
+    async listPayrunRowsWithResignation(_tx, id, date) {
+      return world.payrunRows
+        .filter((r) => r.employee_id === Number(id) && r.resignation_date === date)
+        .map((r) => ({ ...r, processed: r.processed ? 1 : 0 }));
+    },
+    async moveUnprocessedPayrunResignation(tx, id, from, to, ids) {
+      let n = 0;
+      for (const r of world.payrunRows) {
+        if (r.employee_id === Number(id) && r.resignation_date === from && ids.includes(r.payrun_employee_id)) {
+          record(tx, () => (r.resignation_date = from));
+          r.resignation_date = to;
+          n++;
+        }
+      }
+      return n;
+    },
+    async findFnfCase(_tx, id, date) {
+      return world.fnfCases.find((c) => c.employee_id === Number(id) && c.exit_date === date) || null;
+    },
+    async moveFnfCase(tx, caseId, to) {
+      const c = world.fnfCases.find((x) => x.fnf_settlement_id === caseId && x.status === "PENDING");
+      if (!c) return 0;
+      const from = c.exit_date;
+      record(tx, () => (c.exit_date = from));
+      c.exit_date = to;
+      return 1;
+    },
+    async setResignationDate(tx, id, date) {
+      const e = world.employees.get(Number(id));
+      if (!e || Number(e.status) === 1) return 0;
+      const before = { ...e };
+      e.resignation_date = date;
+      record(tx, () => world.employees.set(Number(id), before));
+      return 1;
+    },
+    async setResignationRecordDate(tx, id, periodId, date) {
+      let n = 0;
+      for (const r of world.resignations) {
+        if (r.employee_id === Number(id) && r.period_id === periodId) {
+          const from = r.resignation_date;
+          record(tx, () => (r.resignation_date = from));
+          r.resignation_date = date;
+          n++;
+        }
+      }
+      return n;
     },
     async bumpTokenValidFrom(tx, id) {
       const before = world.users.get(Number(id));
@@ -283,6 +336,16 @@ function makeLifecycleRepo(world) {
       const row = world.periods.find((p) => p.period_id === periodId);
       if (!row) return 0;
       const next = { ...row, joined_on: value, needs_review: patch.needs_review ? 1 : 0 };
+      world.check(next);
+      const before = { ...row };
+      Object.assign(row, next);
+      record(tx, () => Object.assign(row, before));
+      return 1;
+    },
+    async setEndedOn(tx, periodId, value, patch) {
+      const row = world.periods.find((p) => p.period_id === periodId);
+      if (!row || row.period_state !== "closed") return 0;
+      const next = { ...row, ended_on: value, needs_review: patch.needs_review ? 1 : 0 };
       world.check(next);
       const before = { ...row };
       Object.assign(row, next);
@@ -2052,5 +2115,108 @@ describe("Rejoin - rehire gate", () => {
       /simulated audit failure/
     );
     assert.equal(world.snapshot(), before);
+  });
+});
+
+/* ======================================= correct resignation date ==== */
+describe("Correct resignation date", () => {
+  const resignedInOctober = async () => {
+    const { world, uc } = build();
+    const { employee_id: id } = await uc.createEmployee(VALID);
+    await uc.resignEmployee(id, { resignation_date: "2024-10-15", reason_type: "personal" });
+    return { world, uc, id };
+  };
+
+  it("moves the master, the closed period and the resignation row together, and records why", async () => {
+    const { world, uc, id } = await resignedInOctober();
+    const out = await uc.correctResignationDate(
+      id,
+      { resignation_date: "2024-11-15", correction_reason: "Entered October by mistake" },
+      { actorEmployeeId: 7 }
+    );
+    assert.equal(out.code, 200);
+    assert.equal(out.previous_resignation_date, "2024-10-15");
+    assert.equal(out.resignation_date, "2024-11-15");
+    assert.equal(world.employees.get(id).resignation_date, "2024-11-15");
+    assert.equal(world.employees.get(id).status, 0, "still resigned");
+    assert.deepEqual(shapeOf(world, id), [[1, "closed", "2022-03-01", "2024-11-15"]]);
+    assert.equal(world.resignations[0].resignation_date, "2024-11-15");
+    const ev = world.events.filter((e) => e.employee_id === id && e.event_type === "period_corrected");
+    assert.equal(ev.length, 1);
+    assert.deepEqual(ev[0].detail.corrected, ["ended_on"]);
+    assert.equal(ev[0].detail.previous_ended_on, "2024-10-15");
+    assert.equal(ev[0].detail.correction_reason, "Entered October by mistake");
+    assert.equal(ev[0].actor_employee_id, 7);
+  });
+
+  it("requires a reason, refuses an active employee, an unchanged date and a date before joining", async () => {
+    const { uc, id } = await resignedInOctober();
+    await assert.rejects(() => uc.correctResignationDate(id, { resignation_date: "2024-11-15" }), /correction_reason is required/);
+    await assert.rejects(
+      () => uc.correctResignationDate(id, { resignation_date: "2024-10-15", correction_reason: "x" }),
+      /nothing to change/
+    );
+    await assert.rejects(
+      () => uc.correctResignationDate(id, { resignation_date: "2021-01-01", correction_reason: "x" }),
+      /precedes/
+    );
+    const { employee_id: active } = await uc.createEmployee({ ...VALID, employee_name: "Someone Else" });
+    await assert.rejects(
+      () => uc.correctResignationDate(active, { resignation_date: "2024-11-15", correction_reason: "x" }),
+      /is active/
+    );
+  });
+
+  it("refuses a new date in a month whose salary is processed", async () => {
+    const { world, uc, id } = await resignedInOctober();
+    world.processedMonths.add(`${id}:2024:11`);
+    const before = world.snapshot();
+    await assert.rejects(
+      () => uc.correctResignationDate(id, { resignation_date: "2024-11-15", correction_reason: "x" }),
+      (err) => err.httpCode === 409 && /Salary for November 2024 is already processed/.test(err.message)
+    );
+    assert.equal(world.snapshot(), before);
+  });
+
+  it("refuses when a processed salary was taken with the old date; moves unprocessed snapshots", async () => {
+    const { world, uc, id } = await resignedInOctober();
+    world.payrunRows.push({ payrun_employee_id: 1, employee_id: id, period_year: 2024, period_month: 10, resignation_date: "2024-10-15", processed: true });
+    await assert.rejects(
+      () => uc.correctResignationDate(id, { resignation_date: "2024-11-15", correction_reason: "x" }),
+      /Salary for October 2024 was already processed/
+    );
+    world.payrunRows[0].processed = false;
+    const out = await uc.correctResignationDate(id, { resignation_date: "2024-11-15", correction_reason: "x" });
+    assert.equal(out.payrun_rows_moved, 1);
+    assert.equal(world.payrunRows[0].resignation_date, "2024-11-15");
+  });
+
+  it("moves a pending F&F case and refuses a settled one", async () => {
+    const { world, uc, id } = await resignedInOctober();
+    world.fnfCases.push({ fnf_settlement_id: 5, employee_id: id, exit_date: "2024-10-15", status: "SETTLED" });
+    await assert.rejects(
+      () => uc.correctResignationDate(id, { resignation_date: "2024-11-15", correction_reason: "x" }),
+      /already settled/
+    );
+    world.fnfCases[0].status = "PENDING";
+    const out = await uc.correctResignationDate(id, { resignation_date: "2024-11-15", correction_reason: "x" });
+    assert.equal(out.fnf_case_moved, true);
+    assert.equal(world.fnfCases[0].exit_date, "2024-11-15");
+  });
+});
+
+describe("Resign into a processed month", () => {
+  it("is refused, and nothing is written", async () => {
+    const { world, uc } = build();
+    const { employee_id: id } = await uc.createEmployee(VALID);
+    world.processedMonths.add(`${id}:2024:10`);
+    const before = world.snapshot();
+    await assert.rejects(
+      () => uc.resignEmployee(id, { resignation_date: "2024-10-15" }),
+      (err) => err.httpCode === 409 && err.detail.error === "RESIGN_DATE_IN_PROCESSED_MONTH"
+    );
+    assert.equal(world.snapshot(), before);
+    await uc.resignEmployee(id, { resignation_date: "2024-11-01" });
+    assert.equal(world.employees.get(id).status, 0);
   });
 });

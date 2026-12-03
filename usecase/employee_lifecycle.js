@@ -57,13 +57,15 @@ function toDateOnly(value) {
 
 const isActive = (employee) => Number(employee.status) === 1;
 
-/** The joining-date correction audit fields a caller may add to the event. */
+/** The date-correction audit fields a caller may add to the event. */
 const AUDIT_FIELDS = [
   "source",
   "historical_correction",
   "correction_reason",
   "previous_date_of_joining",
   "new_date_of_joining",
+  "previous_resignation_date",
+  "new_resignation_date",
 ];
 function pickAudit(audit) {
   const out = {};
@@ -526,6 +528,65 @@ class EmployeeLifecycleUsecase {
         actorEmployeeId: actor,
       });
       return { period_id: latest.period_id, period_no: latest.period_no, previous_joined_on: previousJoined, needs_review: needsReview };
+    });
+  }
+
+  /**
+   * C2's resignation-date correction, on the period side. The caller has
+   * already moved `new_employee.resignation_date` inside `options.tx`; this
+   * moves the LATEST period's `ended_on` to match, on that same transaction,
+   * and records a `period_corrected` event with the old and new value.
+   *
+   * Only a CLOSED latest period can be corrected - an open one has no end, and
+   * an earlier spell is history a rejoin has already been judged against. The
+   * end may not precede the period's own start.
+   */
+  async correctEndedOn(employeeId, endedOn, options = {}) {
+    const actor = options.actorEmployeeId === undefined ? null : options.actorEmployeeId;
+    const run = (fn) => (options.tx ? fn(options.tx) : this.lifecycleRepo.withTransaction(fn));
+    const refuse = (message, httpCode) => Object.assign(new Error(message), { httpCode });
+
+    return run(async (tx) => {
+      const latest = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      if (!latest || latest.period_state !== "closed") {
+        throw refuse(`employee ${employeeId} has no closed employment period whose end date can be corrected`, 409);
+      }
+      const joinedOn = toDateOnly(latest.joined_on);
+      const previousEnded = toDateOnly(latest.ended_on);
+      if (joinedOn !== null && endedOn < joinedOn) {
+        throw refuse(`resignation_date '${endedOn}' precedes this period's joining date '${joinedOn}'`, 422);
+      }
+
+      const needsReview = reviewNeeded(latest.period_state, joinedOn, endedOn);
+      const affected = await this.lifecycleRepo.setEndedOn(tx, latest.period_id, endedOn, {
+        needs_review: needsReview,
+        actor_employee_id: actor,
+      });
+      if (affected === 0 && !(await this.lifecycleRepo.getLatestPeriod(tx, employeeId))) {
+        throw refuse(`employee ${employeeId}'s period was changed concurrently`, 409);
+      }
+
+      await this.lifecycleRepo.insertEvent(tx, {
+        employee_id: employeeId,
+        period_id: latest.period_id,
+        event_type: EVENT.CORRECTED,
+        actor_employee_id: actor,
+        detail: {
+          reason: REASON.DATE_CORRECTED,
+          period_no: latest.period_no,
+          corrected: ["ended_on"],
+          joined_on: joinedOn,
+          previous_ended_on: previousEnded,
+          ended_on: endedOn,
+          ...pickAudit(options.audit),
+        },
+      });
+
+      this._log(logger.LEVEL.INFO, "ENDED-ON-CORRECTED", `employee ${employeeId} period ${latest.period_no} ended_on ${previousEnded} -> ${endedOn}`, {
+        employeeId,
+        actorEmployeeId: actor,
+      });
+      return { period_id: latest.period_id, period_no: latest.period_no, previous_ended_on: previousEnded, needs_review: needsReview };
     });
   }
 

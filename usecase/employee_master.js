@@ -182,6 +182,12 @@ function rejectFutureDate(date, label) {
   }
 }
 
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+const monthLabel = (year, month) => `${MONTH_NAMES[month - 1]} ${year}`;
+
 /**
  * A joining date being RECORDED - at create, rejoin, or a correction that
  * actually changes it - must fall within 30 days either side of today's IST
@@ -1011,6 +1017,9 @@ class EmployeeMasterUsecase {
         );
       }
 
+      // NOT INTO A MONTH WHOSE SALARY IS ALREADY PROCESSED.
+      await this._refuseProcessedMonth(tx, employeeId, endedOn);
+
       // NOTHING MAY BE LEFT PENDING. Once inactive, the employee's open
       // requests leave the approvers' queues and can no longer be decided.
       if (typeof this.repo.findResignBlockers === "function") {
@@ -1060,6 +1069,156 @@ class EmployeeMasterUsecase {
         ended_on: endedOn,
         resignation_id: resignationId,
         sessions_revoked: sessionsRevoked,
+      };
+    });
+  }
+
+  /**
+   * A RESIGNATION DATE MAY NOT FALL IN A MONTH WHOSE SALARY IS PROCESSED.
+   * That month's pay was approved and locked on the basis that the employee
+   * was employed through it; ending their employment inside it afterwards
+   * would leave the locked pay and the employment record disagreeing, with
+   * no way to recalculate.
+   */
+  async _refuseProcessedMonth(tx, employeeId, date) {
+    if (typeof this.repo.isSalaryProcessed !== "function") return;
+    const year = Number(date.slice(0, 4));
+    const month = Number(date.slice(5, 7));
+    if (await this.repo.isSalaryProcessed(tx, employeeId, year, month)) {
+      const err = new ConflictError(
+        `Salary for ${monthLabel(year, month)} is already processed for employee ${employeeId}, ` +
+          `so the resignation date cannot be '${date}'. Choose a date in a month whose salary is not yet processed.`
+      );
+      err.detail = { error: "RESIGN_DATE_IN_PROCESSED_MONTH", year, month };
+      throw err;
+    }
+  }
+
+  /* ==================================================================== */
+  /*  correct resignation date                                            */
+  /* ==================================================================== */
+  /**
+   * HR corrects a resignation date that was entered wrongly. Behind
+   * `employee_resign` at the route - whoever may record a resignation may
+   * correct the date they recorded. The employee stays resigned: only the
+   * date moves, on the master row, on the closed period (C1c records a
+   * `period_corrected` event with the old and new value), on the supporting
+   * resignation row, and on any F&F case or payrun snapshot not yet settled.
+   *
+   * REFUSED when payroll has already been settled on either date:
+   *   - the NEW date falls in a month whose salary is processed;
+   *   - a processed month's pay was taken with the OLD date;
+   *   - the F&F for the old date is already settled.
+   */
+  async correctResignationDate(employeeId, input, { actorEmployeeId = null } = {}) {
+    const endedOn = effectiveDate(input && input.resignation_date, "resignation_date");
+    rejectFutureDate(endedOn, "resignation_date");
+    const reasonText =
+      input && input.correction_reason !== undefined && input.correction_reason !== null
+        ? String(input.correction_reason).trim()
+        : "";
+    if (!reasonText) throw new ValidationError("correction_reason is required");
+
+    return this.repo.withTransaction(async (tx) => {
+      const employee = await this.repo.lockEmployee(tx, employeeId);
+      if (!employee) throw new NotFoundError(`employee ${employeeId} does not exist`);
+      if (Number(employee.status) === STATUS.ACTIVE) {
+        throw new ConflictError(`employee ${employeeId} is active; there is no resignation date to correct`);
+      }
+
+      const current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      if (!current || current.period_state !== "closed") {
+        throw new ConflictError(
+          `employee ${employeeId} has no closed employment period; the lifecycle data disagrees with ` +
+            `the master and must be reviewed before the resignation date is corrected.`
+        );
+      }
+      const previous = dateOnly(current.ended_on) || dateOnly(employee.resignation_date);
+      if (previous === endedOn && dateOnly(employee.resignation_date) === endedOn) {
+        throw new ValidationError("nothing to change");
+      }
+      const joinedOn = dateOnly(current.joined_on);
+      if (joinedOn !== null && endedOn < joinedOn) {
+        throw new ValidationError(
+          `resignation_date '${endedOn}' precedes the current period's joining date '${joinedOn}'`
+        );
+      }
+
+      await this._refuseProcessedMonth(tx, employeeId, endedOn);
+
+      // PAYROLL ALREADY TAKEN WITH THE OLD DATE. A processed month stays as
+      // it was paid; one not yet processed follows the correction.
+      let movedPayrunRows = 0;
+      let fnfMoved = false;
+      if (previous !== null && previous !== endedOn) {
+        if (typeof this.repo.listPayrunRowsWithResignation === "function") {
+          const rows = (await this.repo.listPayrunRowsWithResignation(tx, employeeId, previous)) || [];
+          const processed = rows.filter((r) => Number(r.processed) === 1);
+          if (processed.length > 0) {
+            const months = processed.map((r) => monthLabel(Number(r.period_year), Number(r.period_month)));
+            const err = new ConflictError(
+              `Salary for ${months.join(", ")} was already processed with the resignation date '${previous}' ` +
+                `for employee ${employeeId}, so that date can no longer be corrected.`
+            );
+            err.detail = { error: "RESIGN_DATE_USED_BY_PROCESSED_SALARY" };
+            throw err;
+          }
+          movedPayrunRows = await this.repo.moveUnprocessedPayrunResignation(
+            tx,
+            employeeId,
+            previous,
+            endedOn,
+            rows.map((r) => r.payrun_employee_id)
+          );
+        }
+        if (typeof this.repo.findFnfCase === "function") {
+          const fnf = await this.repo.findFnfCase(tx, employeeId, previous);
+          if (fnf && fnf.status === "SETTLED") {
+            const err = new ConflictError(
+              `The F&F for employee ${employeeId}'s exit on '${previous}' is already settled, so the ` +
+                `resignation date can no longer be corrected. Reopen the F&F first.`
+            );
+            err.detail = { error: "RESIGN_DATE_FNF_SETTLED" };
+            throw err;
+          }
+          if (fnf) {
+            if (await this.repo.findFnfCase(tx, employeeId, endedOn)) {
+              throw new ConflictError(`employee ${employeeId} already has an F&F case for '${endedOn}'`);
+            }
+            fnfMoved = (await this.repo.moveFnfCase(tx, fnf.fnf_settlement_id, endedOn)) > 0;
+          }
+        }
+      }
+
+      await this.repo.setResignationDate(tx, employeeId, endedOn);
+      if (typeof this.repo.setResignationRecordDate === "function") {
+        await this.repo.setResignationRecordDate(tx, employeeId, current.period_id, endedOn);
+      }
+      const period = await this.lifecycle.correctEndedOn(employeeId, endedOn, {
+        tx,
+        actorEmployeeId,
+        audit: {
+          source: "resignation_date_action",
+          correction_reason: reasonText,
+          previous_resignation_date: dateOnly(employee.resignation_date),
+          new_resignation_date: endedOn,
+        },
+      });
+
+      this._log(
+        logger.LEVEL.INFO,
+        "RESIGNATION-DATE",
+        `employee ${employeeId} resignation date corrected ${previous} -> ${endedOn}`,
+        { employeeId, actorEmployeeId }
+      );
+      return {
+        code: 200,
+        employee_id: employeeId,
+        period_no: period.period_no,
+        previous_resignation_date: previous,
+        resignation_date: endedOn,
+        payrun_rows_moved: movedPayrunRows,
+        fnf_case_moved: fnfMoved,
       };
     });
   }

@@ -249,6 +249,22 @@ class EmployeeLifecycleRepository {
     return res.affectedRows;
   }
 
+  /**
+   * Overwrites a CLOSED period's `ended_on`. The counterpart of `setJoinedOn`
+   * for HR's audited resignation-date correction, which records the old and
+   * new value on the event it writes in the same transaction. Guarded by
+   * `period_state = 'closed'` so an open period can never be given an end.
+   */
+  async setEndedOn(tx, periodId, value, { needs_review, actor_employee_id }) {
+    const res = await tx.query(
+      `UPDATE employee_employment_period
+          SET ended_on = ?, needs_review = ?, updated_by = ?
+        WHERE period_id = ? AND period_state = 'closed'`,
+      [value, needs_review ? 1 : 0, actor_employee_id === undefined ? null : actor_employee_id, periodId]
+    );
+    return res.affectedRows;
+  }
+
   async insertEvent(tx, event) {
     const res = await tx.query(
       `INSERT INTO employee_lifecycle_event

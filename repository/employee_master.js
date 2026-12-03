@@ -347,6 +347,93 @@ class EmployeeMasterRepository {
     return res.insertId;
   }
 
+  /* ------------------------------------------ resignation date & payroll */
+
+  /**
+   * HAS THIS EMPLOYEE'S SALARY FOR THE MONTH BEEN PROCESSED? Yes when their
+   * month's calculation is APPROVED_LOCKED (the one lock state - see
+   * `utils/attendance_payroll_lock.js`) or the whole month is LOCKED in
+   * `payrun_period`. A resignation date may not be put into such a month.
+   */
+  async isSalaryProcessed(tx, employeeId, year, month) {
+    const rows = await tx.query(
+      `SELECT 1 AS hit FROM payrun_employee_calculation
+        WHERE employee_id = ? AND period_year = ? AND period_month = ? AND status = 'APPROVED_LOCKED'
+       UNION ALL
+       SELECT 1 AS hit FROM payrun_period
+        WHERE period_year = ? AND period_month = ? AND status = 'LOCKED'
+       LIMIT 1`,
+      [employeeId, year, month, year, month]
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
+  /**
+   * The payroll months that were taken WITH this resignation date: every
+   * payrun snapshot carrying it, with whether that month's pay is locked.
+   */
+  async listPayrunRowsWithResignation(tx, employeeId, resignationDate) {
+    return tx.query(
+      `SELECT pe.payrun_employee_id, pe.period_year, pe.period_month,
+              (c.status = 'APPROVED_LOCKED' OR pp.status = 'LOCKED') AS processed
+         FROM payrun_employee pe
+         LEFT JOIN payrun_employee_calculation c ON c.payrun_employee_id = pe.payrun_employee_id
+         LEFT JOIN payrun_period pp ON pp.period_year = pe.period_year AND pp.period_month = pe.period_month
+        WHERE pe.employee_id = ? AND pe.resignation_date = ?
+        FOR UPDATE`,
+      [employeeId, resignationDate]
+    );
+  }
+
+  /** Moves the snapshots of UNPROCESSED months only; the caller has refused processed ones. */
+  async moveUnprocessedPayrunResignation(tx, employeeId, fromDate, toDate, payrunEmployeeIds) {
+    if (!Array.isArray(payrunEmployeeIds) || payrunEmployeeIds.length === 0) return 0;
+    const res = await tx.query(
+      `UPDATE payrun_employee SET resignation_date = ?
+        WHERE employee_id = ? AND resignation_date = ? AND payrun_employee_id IN (?)`,
+      [toDate, employeeId, fromDate, payrunEmployeeIds]
+    );
+    return res.affectedRows;
+  }
+
+  /** The F&F case opened for this exit date, if any. */
+  async findFnfCase(tx, employeeId, exitDate) {
+    const rows = await tx.query(
+      `SELECT fnf_settlement_id, status FROM employee_fnf_settlement
+        WHERE employee_id = ? AND exit_date = ? FOR UPDATE`,
+      [employeeId, exitDate]
+    );
+    return rows && rows[0] ? rows[0] : null;
+  }
+
+  /** Moves a PENDING F&F case to the corrected exit date. */
+  async moveFnfCase(tx, fnfSettlementId, toDate) {
+    const res = await tx.query(
+      `UPDATE employee_fnf_settlement SET exit_date = ?
+        WHERE fnf_settlement_id = ? AND status = 'PENDING'`,
+      [toDate, fnfSettlementId]
+    );
+    return res.affectedRows;
+  }
+
+  /** The corrected date on the master row of an employee who has left. */
+  async setResignationDate(tx, employeeId, resignationDate) {
+    const res = await tx.query(
+      `UPDATE new_employee SET resignation_date = ? WHERE employee_id = ? AND status <> ?`,
+      [resignationDate, employeeId, STATUS.ACTIVE]
+    );
+    return res.affectedRows;
+  }
+
+  /** The supporting resignation rows of that period carry the same date. */
+  async setResignationRecordDate(tx, employeeId, periodId, resignationDate) {
+    const res = await tx.query(
+      `UPDATE resignation SET resignation_date = ? WHERE employee_id = ? AND period_id = ?`,
+      [resignationDate, employeeId, periodId]
+    );
+    return res.affectedRows;
+  }
+
   /**
    * Stage 0A revocation, inside the caller's transaction so a rollback undoes it.
    *
