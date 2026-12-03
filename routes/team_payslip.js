@@ -3,13 +3,15 @@ const Joi = require("@hapi/joi");
 const P = require("../constants/hr_permissions");
 const respondError = require("../utils/http");
 const { getClientIp } = require("../utils/ip");
+const { MAX_PAYSLIP_EXPORT_BATCH } = require("../constants/payslip");
 
 /**
  * TEAM PAYSLIPS - a reporting manager's read of their direct reports'
  * published payslips.
  *
- *   GET /team/payslips?year=&month=                     who reports to me, published or not
- *   GET /team/payslips/detail?employee_id=&year=&month= one of them (logged)
+ *   GET  /team/payslips?year=&month=                     who reports to me, published or not
+ *   GET  /team/payslips/detail?employee_id=&year=&month= one of them (logged)
+ *   POST /team/payslips/download                         PDFs of one or several (logged)
  *
  * TWO GATES. `view_team_payslips` opens the screen; WHOSE payslips it shows
  * is the approver setup's First Level approver, re-checked on every read in
@@ -17,9 +19,12 @@ const { getClientIp } = require("../utils/ip");
  * employee (`req.auth.employeeId`): there is no manager field anywhere in a
  * query, and Joi refuses unknown keys.
  *
- * READ ONLY, AND NO DOWNLOAD. There is no PDF route and no export: the
- * manager's copy is shown on screen and nowhere else. Responses are
- * `no-store` so a shared counter PC does not keep them in its cache.
+ * READ ONLY. Download is a POST only because it carries a list of
+ * employees; it writes nothing but the download log. The PDF is rendered
+ * from the same stripped manager's copy the screen shows - never from the
+ * full snapshot - so it carries no bank, PAN, PF, ESI, advance or CTC detail.
+ * At most MAX_PAYSLIP_EXPORT_BATCH per request; the screen batches and zips.
+ * Responses are `no-store` so a shared counter PC does not keep them.
  */
 class TeamPayslipRoutes {
   constructor(usecase, permissions) {
@@ -87,6 +92,37 @@ class TeamPayslipRoutes {
             employeeId: Number(req.query.employee_id),
             year: Number(req.query.year),
             month: Number(req.query.month),
+            viewerUserId: req.auth ? req.auth.userId : null,
+            clientIp: getClientIp(req),
+          })
+        );
+      } catch (err) {
+        TeamPayslipRoutes._fail(res, err);
+      }
+    });
+    this.router.post("/team/payslips/download", this.permissions.require(P.VIEW_TEAM_PAYSLIPS), async (req, res) => {
+      try {
+        const isValid = Joi.validate(
+          req.body || {},
+          Joi.object()
+            .keys({
+              ...month,
+              employee_ids: Joi.array()
+                .items(Joi.number().integer().positive())
+                .min(1)
+                .max(MAX_PAYSLIP_EXPORT_BATCH)
+                .required(),
+            })
+            .unknown(false)
+        );
+        if (isValid.error !== null) throw isValid.error;
+        noStore(res);
+        res.json(
+          await this.usecase.download({
+            managerEmployeeId: TeamPayslipRoutes._manager(req),
+            employeeIds: req.body.employee_ids.map(Number),
+            year: Number(req.body.year),
+            month: Number(req.body.month),
             viewerUserId: req.auth ? req.auth.userId : null,
             clientIp: getClientIp(req),
           })

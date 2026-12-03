@@ -104,14 +104,17 @@ class TeamPayslipRepository {
     return rows.length === 0 ? null : rows[0];
   }
 
-  /** Append-only: who opened whose payslip. No figure is written. */
-  async logView({ payslipId, employeeId, viewerEmployeeId, viewerUserId, year, month, clientIp }) {
+  /**
+   * Append-only: who opened or downloaded whose payslip. No figure is
+   * written. `action` is VIEW (on screen) or DOWNLOAD (a PDF was generated).
+   */
+  async logView({ payslipId, employeeId, viewerEmployeeId, viewerUserId, year, month, clientIp, action = "VIEW" }) {
     await this._q(
       "LOG-VIEW",
       `INSERT INTO team_payslip_view_log
-         (payslip_id, employee_id, viewer_employee_id, viewer_user_id, period_year, period_month, client_ip)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [payslipId, employeeId, viewerEmployeeId, viewerUserId, year, month, clientIp]
+         (payslip_id, employee_id, viewer_employee_id, viewer_user_id, period_year, period_month, action, client_ip)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [payslipId, employeeId, viewerEmployeeId, viewerUserId, year, month, action === "DOWNLOAD" ? "DOWNLOAD" : "VIEW", clientIp]
     );
   }
 }

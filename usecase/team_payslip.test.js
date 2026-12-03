@@ -83,7 +83,7 @@ describe("TeamPayslipUsecase.detail", () => {
     const text = JSON.stringify(res);
     ["XXXXXX1234", "XXXXXX234F", "100200300400", "BANK"].forEach((v) => assert.ok(!text.includes(v), `leaked ${v}`));
     assert.deepEqual(repo.calls.logged, [
-      { payslipId: 55, employeeId: 101, viewerEmployeeId: 7, viewerUserId: 70, year: 2026, month: 10, clientIp: "10.0.0.5" },
+      { payslipId: 55, employeeId: 101, viewerEmployeeId: 7, viewerUserId: 70, year: 2026, month: 10, clientIp: "10.0.0.5", action: "VIEW" },
     ]);
   });
 
@@ -129,6 +129,62 @@ describe("TeamPayslipUsecase.detail", () => {
     await assert.rejects(
       buildUsecase({ teamRepo: fakeRepo({ logFails: true }) }).detail({ managerEmployeeId: 7, employeeId: 101, year: 2026, month: 10 }),
       /db down/
+    );
+  });
+});
+
+describe("TeamPayslipUsecase.download", () => {
+  // The fake renderer returns the JSON it was asked to print, so the test can
+  // see exactly what reached the PDF.
+  const renderPdfs = async (copies) => copies.map((c) => Buffer.from(JSON.stringify(c)));
+  const pdfText = (file) => Buffer.from(file.pdf_base64, "base64").toString("utf8");
+
+  it("renders the stripped manager's copy for each direct report and logs each as a DOWNLOAD", async () => {
+    const repo = fakeRepo();
+    const res = await buildUsecase({ teamRepo: repo, renderPdfs }).download({
+      managerEmployeeId: 7, employeeIds: [101, 101], year: 2026, month: 10, viewerUserId: 70, clientIp: "10.0.0.5",
+    });
+    assert.equal(res.files.length, 1, "a repeated id is one file");
+    assert.equal(res.files[0].employee_id, 101);
+    assert.match(res.files[0].file_name, /^Payslip_Oct-2026_101_Kumar\.pdf$/);
+    const printed = pdfText(res.files[0]);
+    assert.ok(printed.includes("Kumar"));
+    ["XXXXXX1234", "XXXXXX234F", "100200300400", "BANK", "statutory"].forEach((v) =>
+      assert.ok(!printed.includes(v), `the PDF must not carry ${v}`)
+    );
+    assert.deepEqual(repo.calls.logged.map((l) => [l.employeeId, l.action, l.viewerEmployeeId]), [[101, "DOWNLOAD", 7]]);
+  });
+
+  it("skips anyone who does not report to the caller, the caller themselves, and unpublished months - none logged", async () => {
+    const repo = fakeRepo();
+    const res = await buildUsecase({ teamRepo: repo, renderPdfs }).download({
+      managerEmployeeId: 7, employeeIds: [101, 202, 7], year: 2026, month: 10,
+    });
+    assert.deepEqual(res.files.map((f) => f.employee_id), [101]);
+    assert.deepEqual(res.skipped, [
+      { employee_id: 202, reason: "NOT_AVAILABLE" },
+      { employee_id: 7, reason: "NOT_AVAILABLE" },
+    ]);
+    assert.equal(repo.calls.logged.length, 1);
+
+    const none = await buildUsecase({ teamRepo: fakeRepo(), renderPdfs }).download({
+      managerEmployeeId: 7, employeeIds: [101], year: 2026, month: 9,
+    });
+    assert.deepEqual(none.files, []);
+  });
+
+  it("refuses an empty list, a bad id and more than 25", async () => {
+    const uc = buildUsecase({ teamRepo: fakeRepo(), renderPdfs });
+    await assert.rejects(uc.download({ managerEmployeeId: 7, employeeIds: [], year: 2026, month: 10 }), { name: "ValidationError" });
+    await assert.rejects(uc.download({ managerEmployeeId: 7, employeeIds: [0], year: 2026, month: 10 }), { name: "ValidationError" });
+    const ids = Array.from({ length: 26 }, (_, i) => i + 1);
+    await assert.rejects(uc.download({ managerEmployeeId: 7, employeeIds: ids, year: 2026, month: 10 }), { name: "ValidationError" });
+  });
+
+  it("a login with no employee downloads nothing", async () => {
+    await assert.rejects(
+      buildUsecase({ teamRepo: fakeRepo(), renderPdfs }).download({ managerEmployeeId: null, employeeIds: [101], year: 2026, month: 10 }),
+      { name: "NotFoundError" }
     );
   });
 });

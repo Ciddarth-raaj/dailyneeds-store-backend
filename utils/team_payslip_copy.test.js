@@ -96,3 +96,30 @@ describe("managerCopy", () => {
     assert.equal(managerCopy(null), null);
   });
 });
+
+describe("the PDF printed from a manager's copy", () => {
+  const { payslipHtml } = require("../services/payslip_pdf");
+  const strip = (html) => html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/src="data:[^"]*"/g, "");
+
+  it("a payslip prints its figures and no sensitive value or label", () => {
+    const html = strip(payslipHtml(managerCopy(FULL), { logo: null }));
+    assert.ok(html.includes("Kumar") && html.includes("13,600.00"));
+    SENSITIVE_VALUES.forEach((v) => assert.ok(!html.includes(v), `printed ${v}`));
+    ["Bank Name", "Bank Account", "PAN", "UAN", "PF Number", "ESI Number", "Advance", "Employer Contribution", "CTC"].forEach((label) =>
+      assert.ok(!html.includes(`>${label}`), `printed the ${label} row`)
+    );
+  });
+
+  it("an F&F prints its exit facts but no declaration, signature line or bank detail", () => {
+    const fnf = managerCopy({
+      ...FULL,
+      document_type: "FNF",
+      fnf: { last_working_day: "2026-10-20", lop_days: 2, net_payable_label: "Total Net Payable", net_payable_words: "Thirteen Thousand", declaration: "I received the amount", declaration_signing: "Sign after payment" },
+    });
+    const html = strip(payslipHtml(fnf, { logo: null }));
+    assert.ok(html.includes("2026-10-20"));
+    assert.ok(!html.includes("I received the amount"));
+    assert.ok(!html.includes("Employee Signature"));
+    SENSITIVE_VALUES.forEach((v) => assert.ok(!html.includes(v), `printed ${v}`));
+  });
+});
