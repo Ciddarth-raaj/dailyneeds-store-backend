@@ -921,6 +921,14 @@ class Server {
     this.employeeExitUsecase = require("./usecase/employee_exit")(this.employeeExitRepo);
     // The rehire gate on Rejoin: NO / CONDITIONAL need management approval.
     this.employeeMasterUsecase.rehireGate = this.employeeExitRepo;
+    // Team Payslips: a reporting manager (the First Level approver in the
+    // Attendance Approver Setup) reads their direct reports' published
+    // payslips, as a stripped manager's copy. Read only; every open logged.
+    this.teamPayslipRepo = require("./repository/team_payslip")(this.mysql.connection);
+    this.teamPayslipUsecase = require("./usecase/team_payslip")({
+      teamRepo: this.teamPayslipRepo,
+      payslipRepo: this.payrunPayslipRepo,
+    });
     this.telegramPayslipUsecase = require("./usecase/telegram_payslip")({
       payslipRepo: this.payrunPayslipRepo,
       renderPdf: require("./services/payslip_pdf").renderPayslipPdf,
@@ -1991,6 +1999,7 @@ class Server {
       this.telegramAttendanceSessionUsecase,
       this.telegramAttendanceMiniAppUsecase
     );
+    const teamPayslipRouter = require("./routes/team_payslip")(this.teamPayslipUsecase, this.permissions);
     const telegramPayslipRouter = require("./routes/telegram_payslip")(
       this.telegramAttendanceSessionUsecase,
       this.telegramPayslipUsecase
@@ -2456,6 +2465,7 @@ class Server {
     app.use("/", attendanceDeviceTimeCorrectionRouter.getRouter());
     app.use("/", telegramAttendanceRouter.getRouter());
     app.use("/", telegramPayslipRouter.getRouter());
+    app.use("/", teamPayslipRouter.getRouter());
     app.use("/attendance", attendanceRawRouter.getRouter());
     app.use("/store", storeRouter.getRouter());
     app.use("/outlet", outletRouter.getRouter());

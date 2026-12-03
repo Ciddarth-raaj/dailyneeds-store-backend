@@ -823,4 +823,24 @@ module.exports = {
   //                                mandatory reason (audited). Checked inside
   //                                the rejoin transaction.
   APPROVE_REHIRE_EXCEPTION: "approve_rehire_exception",
+
+  // ===================================================== TEAM PAYSLIPS =====
+  //
+  // Migration 20270120120000-team-payslips. A REPORTING MANAGER reads the
+  // PUBLISHED payslips of the people who report to them. The reporting
+  // manager is the FIRST LEVEL approver of the employee's active Attendance
+  // Approver Setup row - nobody else, not the Second Level and not the Final
+  // approver - and only DIRECT reports, never the chain below them.
+  //
+  // THE KEY IS NOT THE WHOLE GRANT. It opens the screen; WHOSE payslips it
+  // shows is decided per request from the approver setup, so holding the key
+  // with nobody mapped to you shows nobody. It never widens to a branch.
+  //
+  // THE MANAGER'S COPY IS STRIPPED ON THE SERVER (`utils/team_payslip_copy.js`):
+  // no bank, account, PAN, UAN, PF, ESI or establishment code, no advance
+  // balance and no employer contribution / CTC. View only - no PDF route.
+  //
+  // GRANTED TO NOBODY: administrators hold it through the user_type 2 bypass,
+  // a designation only by a deliberate grant on the Designation screen.
+  VIEW_TEAM_PAYSLIPS: "view_team_payslips",
 };
