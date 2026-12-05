@@ -517,6 +517,14 @@ const FIELDS = [
     filter: { type: FILTER.ID },
     history_backed: false, enabled: true },
 
+  // BUS FARE PER PRESENT DAY, for Contract employees: paid to the contractor
+  // on the Cash Payment Excel. Blank when not recorded, never 0.
+  { key: "bus_fare_per_day", label: "Bus Fare per Present Day", group: "Employment",
+    select: "new_employee.bus_fare_per_day", join_footprint: "base",
+    transform: asAmount,
+    filter: { type: FILTER.ID },
+    history_backed: false, enabled: true },
+
   { key: "attendance_required", label: "Attendance Required", group: "Employment",
     select: "new_employee.attendance_required", join_footprint: "base",
     transform: ATTENDANCE_REQUIRED_LABEL,

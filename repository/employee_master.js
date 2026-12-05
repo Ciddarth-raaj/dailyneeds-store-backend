@@ -68,6 +68,10 @@ const EDITABLE_FIELDS = [
   // changing it recalculates nothing by itself, exactly as changing the
   // Special Break Duration Override does not.
   "extra_break_hours",
+  // BUS FARE PER PRESENT DAY, for Contract employees: paid to the contractor
+  // on the Cash Payment Excel's Contract Employees sheet, never salary. The
+  // usecase checks it against `utils/employee_bus_fare.js`.
+  "bus_fare_per_day",
 ];
 
 /**

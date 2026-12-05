@@ -87,6 +87,8 @@ const EMPLOYEE_MASTER_COLUMNS = [
   // Employment Details shows and edits it; attendance adds it to the allowed
   // break on a four-or-more-punch day.
   "new_employee.extra_break_hours",
+  // Contract employees: bus fare paid to the contractor per Present Day.
+  "new_employee.bus_fare_per_day",
   "new_employee.source_system",
   "new_employee.source_employee_code",
   "new_employee.attendance_required",

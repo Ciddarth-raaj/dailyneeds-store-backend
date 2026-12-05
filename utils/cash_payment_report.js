@@ -21,8 +21,10 @@ const { exitedByMonthEnd } = require("./payrun_eligibility");
  *   Sheet 5  Contract Employees           Contract employees, paid to their
  *                                         contractor: Present Days, Net Pay,
  *                                         the contractor's commission
- *                                         (₹20 per present day) and the Total
- *                                         Payable to the contractor
+ *                                         (₹20 per present day), Bus Fare
+ *                                         (the employee's own rate per present
+ *                                         day) and the Total Payable to the
+ *                                         contractor
  *
  * THE LAYOUT IS THE AUGUST 2026 WORKBOOK ACCOUNTS ALREADY USED
  * ("PayrollSummaryReport for Aug26.xlsx"): company name and "<report> - <Mon
@@ -189,12 +191,18 @@ function prepare({ period, rows, reference }) {
       const netPay = paise(money(r.net_pay)) / 100;
       const presentDays = money(r.present_days);
       const commission = paise(presentDays * CONTRACTOR_COMMISSION_PER_DAY) / 100;
+      // Bus fare: the employee's own rate per Present Day, paid to the
+      // contractor. No rate recorded is no bus fare.
+      const busFarePerDay = Number.isFinite(money(r.bus_fare_per_day)) ? money(r.bus_fare_per_day) : 0;
+      const busFare = paise(presentDays * busFarePerDay) / 100;
       return {
         ...employeeRef(r),
         present_days: presentDays,
         net_pay: netPay,
         commission,
-        total_payable: (paise(netPay) + paise(commission)) / 100,
+        bus_fare_per_day: busFarePerDay,
+        bus_fare: busFare,
+        total_payable: (paise(netPay) + paise(commission) + paise(busFare)) / 100,
       };
     })
     .sort(byOutletThenCode)
@@ -204,6 +212,7 @@ function prepare({ period, rows, reference }) {
     present_days: contract.reduce((s, e) => s + e.present_days, 0),
     net_pay: contract.reduce((s, e) => s + paise(e.net_pay), 0) / 100,
     commission: contract.reduce((s, e) => s + paise(e.commission), 0) / 100,
+    bus_fare: contract.reduce((s, e) => s + paise(e.bus_fare), 0) / 100,
     total_payable: contract.reduce((s, e) => s + paise(e.total_payable), 0) / 100,
   };
 
@@ -640,8 +649,9 @@ function acknowledgementSheet(wb, data) {
 
 /**
  * Contract employees, paid to their contractor: Net Pay plus the contractor's
- * commission of a fixed rate per Present Day. Commission and Total Payable are
- * live formulas, and the total row is SUBTOTAL so a location filter gives that
+ * commission of a fixed rate per Present Day plus Bus Fare at the employee's
+ * own rate per Present Day. Commission, Bus Fare and Total Payable are live
+ * formulas, and the total row is SUBTOTAL so a location filter gives that
  * location's figure.
  */
 function contractSheet(wb, data) {
@@ -654,6 +664,8 @@ function contractSheet(wb, data) {
     { header: "Present Days", width: 10 },
     { header: "Net Pay", width: 12 },
     { header: `Contractor Commission (₹${rate} / day)`, width: 16 },
+    { header: "Bus Fare / Day", width: 9 },
+    { header: "Bus Fare", width: 11 },
     { header: "Total Payable", width: 13 },
   ];
   const lastCol = columns.length;
@@ -678,11 +690,13 @@ function contractSheet(wb, data) {
     const row = ws.getRow(r);
     row.values = [e.sno, e.employee_id, safeText(e.employee_name), safeText(e.outlet), e.present_days, e.net_pay];
     row.getCell(7).value = { formula: `E${r}*${rate}`, result: e.commission };
-    row.getCell(8).value = { formula: `F${r}+G${r}`, result: e.total_payable };
+    row.getCell(8).value = e.bus_fare_per_day;
+    row.getCell(9).value = { formula: `E${r}*H${r}`, result: e.bus_fare };
+    row.getCell(10).value = { formula: `F${r}+G${r}+I${r}`, result: e.total_payable };
     style(ws, r, 1, lastCol, { font: { name: FONT, size: 10 }, border: BORDER, alignment: { horizontal: "center", vertical: "middle" } });
     ws.getCell(r, 3).alignment = { horizontal: "left", vertical: "middle" };
     ws.getCell(r, 4).alignment = { horizontal: "left", vertical: "middle" };
-    for (const c of [6, 7, 8]) ws.getCell(r, c).numFmt = INR;
+    for (const c of [6, 7, 8, 9, 10]) ws.getCell(r, c).numFmt = INR;
   });
   const lastData = FIRST_DATA + list.length - 1;
   ws.autoFilter = { from: { row: HEADER_ROW, column: 1 }, to: { row: lastData, column: lastCol } };
@@ -695,13 +709,14 @@ function contractSheet(wb, data) {
     [5, t.present_days],
     [6, t.net_pay],
     [7, t.commission],
-    [8, t.total_payable],
+    [9, t.bus_fare],
+    [10, t.total_payable],
   ].forEach(([c, result]) => {
     ws.getCell(totalRow, c).value = { formula: `SUBTOTAL(9,${colLetter(c)}${FIRST_DATA}:${colLetter(c)}${lastData})`, result };
   });
   style(ws, totalRow, 1, lastCol, { font: { name: FONT, bold: true, size: 10 }, border: BORDER, alignment: { horizontal: "center", vertical: "middle" } });
   ws.getCell(totalRow, 1).alignment = { horizontal: "left", vertical: "middle" };
-  for (const c of [6, 7, 8]) ws.getCell(totalRow, c).numFmt = INR;
+  for (const c of [6, 7, 9, 10]) ws.getCell(totalRow, c).numFmt = INR;
   ws.getRow(totalRow).height = 18;
 
   pageSetup(ws, { orientation: "landscape", lastCol, lastRow: totalRow, headerRow: HEADER_ROW });

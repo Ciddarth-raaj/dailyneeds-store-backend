@@ -135,7 +135,7 @@ class PayrollReportRepository {
     const location = locationPredicate("pe.store_id", store_ids);
     return this.query(
       `SELECT pe.employee_id, pe.employee_name, pe.store_name,
-              c.status, c.net_pay, ${PAY_TYPE} AS pay_type, ne.employment_type,
+              c.status, c.net_pay, ${PAY_TYPE} AS pay_type, ne.employment_type, ne.bus_fare_per_day,
               DATE_FORMAT(ne.resignation_date, '%Y-%m-%d') AS resignation_date,
               IF(amp.attendance_monthly_payroll_id IS NOT NULL AND amp.calculated_at = c.attendance_calculated_at,
                  amp.attendance_days, NULL) AS present_days

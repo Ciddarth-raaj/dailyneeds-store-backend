@@ -14,6 +14,7 @@ const {
   normaliseClassificationFields,
 } = require("../utils/employment_classification");
 const { parseExtraBreakHours } = require("../utils/employee_extra_break");
+const { parseBusFarePerDay } = require("../utils/employee_bus_fare");
 const { istToday } = require("../utils/istDate");
 const {
   checkJoiningDateWindow,
@@ -37,6 +38,14 @@ function normaliseExtraBreakHours(fields) {
   const parsed = parseExtraBreakHours(fields.extra_break_hours);
   if (!parsed.ok) throw new ValidationError(parsed.reason);
   return { extra_break_hours: parsed.value };
+}
+
+/** BUS FARE PER PRESENT DAY: the same terms as extra break hours. */
+function normaliseBusFarePerDay(fields) {
+  if (!fields || fields.bus_fare_per_day === undefined) return {};
+  const parsed = parseBusFarePerDay(fields.bus_fare_per_day);
+  if (!parsed.ok) throw new ValidationError(parsed.reason);
+  return { bus_fare_per_day: parsed.value };
 }
 
 /**
@@ -778,7 +787,7 @@ class EmployeeMasterUsecase {
     patch = normaliseClassificationFields(patch);
     // Same check, same module, on the same terms: a blank clears the field
     // and a value out of range is a 422 before anything is written.
-    patch = { ...patch, ...normaliseExtraBreakHours(patch) };
+    patch = { ...patch, ...normaliseExtraBreakHours(patch), ...normaliseBusFarePerDay(patch) };
 
     return this.repo.withTransaction(async (tx) => {
       const before = await this.repo.lockEmployee(tx, employeeId);
