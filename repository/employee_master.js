@@ -369,6 +369,39 @@ class EmployeeMasterRepository {
   }
 
   /**
+   * AN EXITED EMPLOYEE IS PAID IN CASH BY DEFAULT. When the exit month is
+   * already initialized, its payrun row is moved from BANK to CASH, with an
+   * audit row. A pay type somebody chose for the month (MANUAL) is left as it
+   * is. Only called for a month whose salary is not processed.
+   *
+   * @returns {boolean} whether a row was changed
+   */
+  async defaultExitMonthPayTypeToCash(tx, employeeId, year, month, changedBy = null) {
+    const rows = await tx.query(
+      `SELECT payrun_employee_id, pay_type
+         FROM payrun_employee
+        WHERE period_year = ? AND period_month = ? AND employee_id = ?
+          AND pay_type = 'BANK' AND pay_type_source = 'EMPLOYEE_MASTER'
+        FOR UPDATE`,
+      [year, month, employeeId]
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return false;
+    await tx.query(
+      `UPDATE payrun_employee SET pay_type = 'CASH' WHERE payrun_employee_id = ?`,
+      [row.payrun_employee_id]
+    );
+    await tx.query(
+      `INSERT INTO payrun_employee_pay_type_audit
+              (payrun_employee_id, period_year, period_month, employee_id,
+               old_pay_type, new_pay_type, changed_by)
+       VALUES (?, ?, ?, ?, 'BANK', 'CASH', ?)`,
+      [row.payrun_employee_id, year, month, employeeId, changedBy]
+    );
+    return true;
+  }
+
+  /**
    * The payroll months that were taken WITH this resignation date: every
    * payrun snapshot carrying it, with whether that month's pay is locked.
    */

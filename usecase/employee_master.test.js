@@ -164,6 +164,17 @@ function makeMasterRepo(world) {
     async isSalaryProcessed(_tx, id, year, month) {
       return world.processedMonths.has(`${Number(id)}:${year}:${month}`);
     },
+    async defaultExitMonthPayTypeToCash(tx, id, year, month) {
+      const r = world.payrunRows.find(
+        (x) =>
+          x.employee_id === Number(id) && x.period_year === year && x.period_month === month &&
+          x.pay_type === "BANK" && x.pay_type_source === "EMPLOYEE_MASTER"
+      );
+      if (!r) return false;
+      record(tx, () => (r.pay_type = "BANK"));
+      r.pay_type = "CASH";
+      return true;
+    },
     async listPayrunRowsWithResignation(_tx, id, date) {
       return world.payrunRows
         .filter((r) => r.employee_id === Number(id) && r.resignation_date === date)
@@ -692,6 +703,24 @@ describe("Resign", () => {
     assert.equal(r.employee_id, employee_id);
     assert.ok(r.period_id, "linked to the period it closed");
     assert.equal(r.resignation_date, "2024-05-31");
+  });
+
+  it("moves an initialized exit month from BANK to CASH, leaving a MANUAL choice alone", async () => {
+    const { world, uc } = build();
+    const { employee_id: a } = await uc.createEmployee({ ...VALID });
+    const { employee_id: b } = await uc.createEmployee({ ...VALID, primary_contact_number: "9876500011" });
+    world.payrunRows.push(
+      { payrun_employee_id: 1, employee_id: a, period_year: 2024, period_month: 5, pay_type: "BANK", pay_type_source: "EMPLOYEE_MASTER" },
+      { payrun_employee_id: 2, employee_id: a, period_year: 2024, period_month: 4, pay_type: "BANK", pay_type_source: "EMPLOYEE_MASTER" },
+      { payrun_employee_id: 3, employee_id: b, period_year: 2024, period_month: 5, pay_type: "BANK", pay_type_source: "MANUAL" }
+    );
+    const resA = await uc.resignEmployee(a, { resignation_date: "2024-05-31" });
+    const resB = await uc.resignEmployee(b, { resignation_date: "2024-05-31" });
+    assert.equal(resA.pay_type_defaulted_to_cash, true);
+    assert.equal(world.payrunRows[0].pay_type, "CASH", "the exit month is moved to CASH");
+    assert.equal(world.payrunRows[1].pay_type, "BANK", "an earlier month is untouched");
+    assert.equal(resB.pay_type_defaulted_to_cash, false);
+    assert.equal(world.payrunRows[2].pay_type, "BANK", "a pay type somebody chose is left alone");
   });
 
   it("15. a repeated resignation cannot duplicate the period or the event", async () => {

@@ -1034,6 +1034,20 @@ class EmployeeMasterUsecase {
       const affected = await this.repo.markResigned(tx, employeeId, endedOn);
       if (affected === 0) throw new ConflictError(`employee ${employeeId} was changed concurrently`);
 
+      // AN EXITED EMPLOYEE IS PAID IN CASH BY DEFAULT. A month not yet
+      // initialized picks this up from `defaultPayType`; one already
+      // initialized is moved here. The month is not processed - refused above.
+      let payTypeDefaultedToCash = false;
+      if (typeof this.repo.defaultExitMonthPayTypeToCash === "function") {
+        payTypeDefaultedToCash = await this.repo.defaultExitMonthPayTypeToCash(
+          tx,
+          employeeId,
+          Number(endedOn.slice(0, 4)),
+          Number(endedOn.slice(5, 7)),
+          actorEmployeeId
+        );
+      }
+
       const outcome = await this._reconcile(tx, employeeId, "resign", actorEmployeeId);
       const sessionsRevoked = await this._revokeIfOwed(tx, outcome);
       // THE BROADEST CLEANUP THIS SYSTEM PERFORMS rides on this transaction:
@@ -1069,6 +1083,7 @@ class EmployeeMasterUsecase {
         ended_on: endedOn,
         resignation_id: resignationId,
         sessions_revoked: sessionsRevoked,
+        pay_type_defaulted_to_cash: payTypeDefaultedToCash,
       };
     });
   }

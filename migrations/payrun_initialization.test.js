@@ -83,7 +83,7 @@ describe("the schema is what the rules depend on", () => {
     assert.match(statements, /`pay_type_source` ENUM\('EMPLOYEE_MASTER','MANUAL'\) NOT NULL/);
     assert.ok(
       !/RESIGNED/.test(statements),
-      "initialization does not default a leaver to CASH; HR moves them, which is MANUAL"
+      "a leaver's CASH default is recorded as EMPLOYEE_MASTER, not a third source"
     );
   });
 

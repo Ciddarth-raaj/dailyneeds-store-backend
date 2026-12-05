@@ -47,7 +47,7 @@ describe("the month window", () => {
  * THE PAY TYPE DEFAULT: THE EMPLOYEE MASTER, AND NOTHING ELSE
  * ==========================================================================*/
 
-describe("defaultPayType reads the Employee Master and nothing else", () => {
+describe("defaultPayType: the Employee Master, or CASH once exited", () => {
   it("BANK in the master initializes BANK", () => {
     assert.deepEqual(defaultPayType({ payment_type: BANK }), {
       pay_type: PAY_TYPE.BANK,
@@ -68,50 +68,36 @@ describe("defaultPayType reads the Employee Master and nothing else", () => {
   });
 
   /**
-   * THE RULE THAT REPLACED THE RESIGNED DEFAULT, PINNED SHUT.
-   *
-   * Initialization must not move a leaver to CASH: a final settlement paid by
-   * bank transfer is ordinary, and HR moves the ones that need moving. So NO
-   * employment fact may change the answer - not a resignation date, not
-   * `status`, not any lifecycle field somebody adds later.
+   * AN EMPLOYEE MARKED AS EXITED IS PAID IN CASH BY DEFAULT. The exit arrives
+   * as the dated `exited` flag; the employee's own status or resignation date
+   * on the record do not move the answer by themselves.
    */
-  it("NO employment fact changes the answer, in any combination", () => {
+  it("an exited employee defaults to CASH, whatever the master says", () => {
+    assert.deepEqual(defaultPayType({ payment_type: BANK }, { exited: true }), {
+      pay_type: PAY_TYPE.CASH,
+      pay_type_source: PAY_TYPE_SOURCE.EMPLOYEE_MASTER,
+    });
+    assert.equal(defaultPayType({ payment_type: CASH }, { exited: true }).pay_type, PAY_TYPE.CASH);
+    assert.equal(defaultPayType({}, { exited: true }).pay_type, PAY_TYPE.CASH);
+  });
+
+  it("fields on the record alone do not move the answer - only the dated flag does", () => {
     const employmentFacts = [
       {},
       { status: 0 },
       { status: 1 },
       { resignation_date: "2020-01-01" },
-      { resignation_date: "2026-08-15" },
       { resignation_date: "2026-09-10" },
-      { status: 0, resignation_date: "2024-06-30" },
       { lifecycle_state: "EXITED" },
-      { employment_period_ended_on: "2024-06-30" },
     ];
     employmentFacts.forEach((facts) => {
-      assert.deepEqual(
-        defaultPayType({ payment_type: BANK, ...facts }),
-        { pay_type: PAY_TYPE.BANK, pay_type_source: PAY_TYPE_SOURCE.EMPLOYEE_MASTER },
+      assert.equal(
+        defaultPayType({ payment_type: BANK, ...facts }).pay_type,
+        PAY_TYPE.BANK,
         `a BANK employee defaulted differently for ${JSON.stringify(facts)}`
       );
-      assert.deepEqual(
-        defaultPayType({ payment_type: CASH, ...facts }),
-        { pay_type: PAY_TYPE.CASH, pay_type_source: PAY_TYPE_SOURCE.EMPLOYEE_MASTER },
-        `a CASH employee defaulted differently for ${JSON.stringify(facts)}`
-      );
+      assert.equal(defaultPayType({ payment_type: BANK, ...facts }, { exited: false }).pay_type, PAY_TYPE.BANK);
     });
-  });
-
-  it("takes only the employee, so an employment fact has no shape to arrive in", () => {
-    // `employee = {}` is a defaulted parameter, so the declared arity is 0.
-    // What matters is that there is no SECOND one: that options object is how
-    // the resigned default got in the first time.
-    assert.equal(
-      defaultPayType.length,
-      0,
-      "defaultPayType must take nothing beyond the employee record"
-    );
-    // And a caller that passes the old options object anyway changes nothing.
-    assert.equal(defaultPayType({ payment_type: BANK }, { resigned: true }).pay_type, PAY_TYPE.BANK);
   });
 
   it("RESIGNED_DEFAULT is gone rather than left declared and unreachable", () => {
@@ -208,7 +194,7 @@ describe("statutorySetupComplete", () => {
 
 /* ===================================================== the whole decision == */
 
-describe("evaluateEmployee defaults the pay type from the master alone", () => {
+describe("evaluateEmployee defaults the pay type: master, or CASH once exited", () => {
   const base = {
     salary: { monthly_gross: 26000 },
     attendance: { is_final: 1 },
@@ -225,14 +211,14 @@ describe("evaluateEmployee defaults the pay type from the master alone", () => {
     ...over,
   });
 
-  it("a resigned employee whose master says BANK initializes BANK", () => {
+  it("an employee exited in the month whose master says BANK initializes CASH", () => {
     const verdict = evaluateEmployee({
       year: 2026,
       month: 9,
       employee: employee({ payment_type: BANK, status: 0, resignation_date: "2026-09-10" }),
       ...base,
     });
-    assert.equal(verdict.pay_type, PAY_TYPE.BANK);
+    assert.equal(verdict.pay_type, PAY_TYPE.CASH);
     assert.equal(verdict.pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
     assert.equal(verdict.status, "READY");
   });
@@ -245,11 +231,7 @@ describe("evaluateEmployee defaults the pay type from the master alone", () => {
       ...base,
     });
     assert.equal(verdict.pay_type, PAY_TYPE.CASH);
-    assert.equal(
-      verdict.pay_type_source,
-      PAY_TYPE_SOURCE.EMPLOYEE_MASTER,
-      "CASH here is inherited, not a resigned default wearing a new name"
-    );
+    assert.equal(verdict.pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
   });
 
   it("an active employee whose master says BANK initializes BANK", () => {
@@ -263,7 +245,7 @@ describe("evaluateEmployee defaults the pay type from the master alone", () => {
     assert.equal(verdict.pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
   });
 
-  it("the month an employee leaves in defaults exactly as every other month does", () => {
+  it("the month an employee leaves in defaults to CASH; the month before does not", () => {
     const leaving = {
       year: 2026,
       month: 9,
@@ -275,16 +257,17 @@ describe("evaluateEmployee defaults the pay type from the master alone", () => {
       month: 8,
       employee: employee({ payment_type: BANK, status: 1, resignation_date: null }),
     };
-    assert.equal(evaluateEmployee(leaving).pay_type, evaluateEmployee(august).pay_type);
+    assert.equal(evaluateEmployee(leaving).pay_type, PAY_TYPE.CASH);
+    assert.equal(evaluateEmployee(august).pay_type, PAY_TYPE.BANK);
   });
 
-  it("the badge is dated, and does not follow the pay type", () => {
+  it("the badge and the CASH default are dated", () => {
     const record = employee({ payment_type: BANK, status: 0, resignation_date: "2026-09-10" });
     assert.equal(evaluateEmployee({ year: 2026, month: 8, employee: record, ...base }).exited_in_month, false);
     assert.equal(evaluateEmployee({ year: 2026, month: 9, employee: record, ...base }).exited_in_month, true);
-    // Both months still default to the master's BANK.
+    // August keeps the master's BANK; September, the exit month, is CASH.
     assert.equal(evaluateEmployee({ year: 2026, month: 8, employee: record, ...base }).pay_type, PAY_TYPE.BANK);
-    assert.equal(evaluateEmployee({ year: 2026, month: 9, employee: record, ...base }).pay_type, PAY_TYPE.BANK);
+    assert.equal(evaluateEmployee({ year: 2026, month: 9, employee: record, ...base }).pay_type, PAY_TYPE.CASH);
   });
 
   it("an undated exit with an inactive status still changes nothing", () => {

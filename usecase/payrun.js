@@ -334,10 +334,9 @@ class PayrunUsecase {
         pay_type: verdict.pay_type,
         pay_type_source: verdict.pay_type_source,
         /*
-         * A BADGE, NOT A RULE. It says whether this employee had left by the
-         * end of THIS month, so whoever works the month can see who may need
-         * moving to CASH by hand. Nothing defaults from it - see
-         * `defaultPayType`, which cannot receive an employment fact at all.
+         * Whether this employee had left by the end of THIS month. Shown as a
+         * badge, and an uninitialized month for such an employee defaults to
+         * CASH - see `defaultPayType`.
          */
         exited_in_month: verdict.exited_in_month,
 

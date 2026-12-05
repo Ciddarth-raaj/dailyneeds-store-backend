@@ -179,31 +179,27 @@ function statutorySetupGaps(employee = {}, { year = null, month = null } = {}) {
 /**
  * THE PAY TYPE A NEWLY INITIALIZED ROW STARTS ON.
  *
- * THE EMPLOYEE MASTER DECIDES, AND NOTHING ELSE DOES.
+ *   exited by this month's end   CASH - an employee marked as exited is paid
+ *                                in cash by default
+ *   master says BANK (1)         BANK
+ *   master says CASH (2)         CASH
+ *   master says nothing          CASH, the same default `utils/payment_type.js`
+ *                                already applies at employee creation, so the
+ *                                two places cannot disagree about what silence
+ *                                means.
  *
- *   master says BANK (1)   BANK
- *   master says CASH (2)   CASH
- *   master says nothing    CASH, the same default `utils/payment_type.js`
- *                          already applies at employee creation, so the two
- *                          places cannot disagree about what silence means.
- *
- * NO EMPLOYMENT FACT IS READ HERE - not the resignation date, not `status`,
- * not any lifecycle state - AND THE FUNCTION TAKES NO ARGUMENT THAT COULD
- * CARRY ONE. That is deliberate and structural rather than a matter of
- * discipline: this used to default a leaver to CASH automatically, and the
- * business decided against it. Somebody who has left is moved to CASH by a
- * person, for the month it applies to, when it actually applies - a final
- * settlement paid by bank transfer is perfectly ordinary, and a rule that
- * decided otherwise was quietly making a payment decision on HR's behalf.
- *
- * With the parameter gone there is no longer a shape for an employment fact
- * to arrive in, so this cannot regress by somebody passing one.
+ * THE EXIT IS DATED. `exited` must come from `exitedByMonthEnd` for the month
+ * being initialized - never from the employee's CURRENT status - so a
+ * September resignation does not turn August's pay type to Cash.
  *
  * IT IS A DEFAULT AND NEVER A VERDICT. Somebody may change it for the month
  * afterwards - see the monthly override in `usecase/payrun.js` - and changing
  * it changes that month and nothing else.
  */
-function defaultPayType(employee = {}) {
+function defaultPayType(employee = {}, { exited = false } = {}) {
+  if (exited === true) {
+    return { pay_type: PAY_TYPE.CASH, pay_type_source: PAY_TYPE_SOURCE.EMPLOYEE_MASTER };
+  }
   const n = Number(employee.payment_type);
   if (n === PAYMENT_TYPE.BANK) {
     return { pay_type: PAY_TYPE.BANK, pay_type_source: PAY_TYPE_SOURCE.EMPLOYEE_MASTER };
@@ -214,15 +210,12 @@ function defaultPayType(employee = {}) {
 /**
  * HAD THIS EMPLOYEE LEFT BY THE END OF THE MONTH BEING RUN?
  *
- * FOR DISPLAY, AND FOR DISPLAY ONLY. Nothing in the payrun's behaviour turns
- * on this answer: it does not decide the pay type (see `defaultPayType`, which
- * cannot even receive it), it does not block a month, and it is not stored.
- * The screen shows it as a badge so that whoever is working the month can see
- * at a glance who has left - which is exactly the person they may need to move
- * to CASH BY HAND, now that nothing does it for them. Removing the badge would
- * have made that manual step harder at the moment it became the only step.
+ * IT DECIDES THE BADGE AND THE PAY TYPE DEFAULT. The screen shows it as a
+ * badge so that whoever is working the month can see at a glance who has
+ * left, and `defaultPayType` starts that month on CASH. It does not block a
+ * month, and it is not stored.
  *
- * IT IS DATED, AND THAT MATTERS EVEN FOR A BADGE. A payrun is an
+ * IT IS DATED, AND THAT MATTERS. A payrun is an
  * effective-dated monthly record, so the question is "had they left by the end
  * of THIS month", never "are they gone today". Reading the current `status`
  * here would put a Resigned badge on every past month of somebody who left
@@ -332,9 +325,9 @@ function evaluateEmployee(input = {}) {
   } = input;
 
   /*
-   * FOR THE BADGE ON THE SCREEN, AND FOR NOTHING ELSE. It is deliberately not
-   * passed to `defaultPayType`, which takes no such argument: an employment
-   * fact must not move a pay type. See `exitedByMonthEnd`.
+   * FOR THE BADGE ON THE SCREEN, AND FOR THE PAY TYPE DEFAULT: an employee
+   * who had exited by this month's end starts the month on CASH. Dated, so
+   * earlier months keep the master's value. See `defaultPayType`.
    */
   const exitedInMonth = exitedByMonthEnd({
     year,
@@ -434,7 +427,7 @@ function evaluateEmployee(input = {}) {
     };
   }
 
-  const { pay_type, pay_type_source } = defaultPayType(employee);
+  const { pay_type, pay_type_source } = defaultPayType(employee, { exited: exitedInMonth });
   return {
     status: reasons.length === 0 ? STATUS_GROUP.READY : STATUS_GROUP.BLOCKED,
     blocking_reasons: reasons,

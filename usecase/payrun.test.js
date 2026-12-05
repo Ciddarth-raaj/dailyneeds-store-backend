@@ -552,7 +552,7 @@ describe("the lifecycle filter", () => {
     );
   });
 
-  it("EXITED + INITIALIZED finds the leavers whose pay type may need moving", async () => {
+  it("EXITED + INITIALIZED finds the leavers, who default to CASH", async () => {
     const repo = twoEmployees();
     const usecase = buildUsecase(repo);
     await usecase.initialize({ year: YEAR, month: MONTH, employee_ids: [43], actor: ACTOR });
@@ -561,10 +561,8 @@ describe("the lifecycle filter", () => {
       year: YEAR, month: MONTH, lifecycle: "EXITED", status: "INITIALIZED",
     });
     assert.deepEqual(idsIn(view), [43]);
-    // And they are still on the Employee Master's pay type - nothing moved
-    // them to CASH automatically. That is the manual act this filter exists
-    // to make findable.
-    assert.equal(view.rows[0].pay_type, PAY_TYPE.BANK);
+    // An employee marked as exited is paid in cash by default.
+    assert.equal(view.rows[0].pay_type, PAY_TYPE.CASH);
   });
 
   it("the SUMMARY counts the whole month, never the filtered view", async () => {
@@ -604,29 +602,27 @@ describe("the monthly pay type", () => {
 
   /*
    * ================================================================
-   * THE PAY TYPE DEFAULT IS THE EMPLOYEE MASTER, AND NOTHING ELSE.
+   * THE PAY TYPE DEFAULT: THE EMPLOYEE MASTER, EXCEPT THAT AN EMPLOYEE WHO
+   * HAD EXITED BY THE MONTH END DEFAULTS TO CASH.
    *
-   * Initialization used to move a leaver to CASH automatically. The business
-   * decided against it: a final settlement paid by bank transfer is ordinary,
-   * and a rule that decided otherwise was making a payment decision on HR's
-   * behalf. Whoever works the month moves the ones that need moving, for the
-   * month it applies to, and that records itself as MANUAL with an audit row.
+   * It is a default: whoever works the month can still change it, and that
+   * records itself as MANUAL with an audit row.
    *
    * These prove the default at the level where a wrong answer would be STORED.
    * ================================================================
    */
-  it("a RESIGNED employee whose master says BANK initializes BANK", async () => {
+  it("an employee EXITED in the month whose master says BANK initializes CASH", async () => {
     const repo = fakeRepo({
       population: [employee({ payment_type: 1, status: 0, resignation_date: "2026-08-20" })],
     });
     const usecase = buildUsecase(repo);
 
     const row = rowFor(await usecase.getMonth({ year: YEAR, month: MONTH }));
-    assert.equal(row.pay_type, PAY_TYPE.BANK);
+    assert.equal(row.pay_type, PAY_TYPE.CASH);
     assert.equal(row.pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
 
     await usecase.initialize({ year: YEAR, month: MONTH, employee_ids: [42], actor: ACTOR });
-    assert.equal(repo.inserts[0].pay_type, PAY_TYPE.BANK, "the STORED month is a Bank month");
+    assert.equal(repo.inserts[0].pay_type, PAY_TYPE.CASH, "the STORED month is a Cash month");
     assert.equal(repo.inserts[0].pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
   });
 
@@ -653,24 +649,26 @@ describe("the monthly pay type", () => {
     assert.equal(repo.inserts[0].pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
   });
 
-  it("NO employment fact changes the default, in any combination", async () => {
+  it("only a DATED exit by the month end moves the default to CASH", async () => {
     const facts = [
-      { status: 1, resignation_date: null },
-      { status: 0, resignation_date: null },
-      { status: 0, resignation_date: "2026-08-01" },
-      { status: 0, resignation_date: "2026-08-31" },
-      { status: 0, resignation_date: "2020-01-01" },
-      { status: 1, resignation_date: "2026-09-10" },
+      [{ status: 1, resignation_date: null }, PAY_TYPE.BANK],
+      // An undated exit cannot be placed in a month.
+      [{ status: 0, resignation_date: null }, PAY_TYPE.BANK],
+      [{ status: 0, resignation_date: "2026-08-01" }, PAY_TYPE.CASH],
+      [{ status: 0, resignation_date: "2026-08-31" }, PAY_TYPE.CASH],
+      [{ status: 0, resignation_date: "2020-01-01" }, PAY_TYPE.CASH],
+      // Leaves after this month: this month is still the master's value.
+      [{ status: 1, resignation_date: "2026-09-10" }, PAY_TYPE.BANK],
     ];
-    for (const fact of facts) {
+    for (const [fact, expected] of facts) {
       const usecase = buildUsecase(
         fakeRepo({ population: [employee({ payment_type: 1, ...fact })] })
       );
       const row = rowFor(await usecase.getMonth({ year: YEAR, month: MONTH }));
       assert.equal(
         row.pay_type,
-        PAY_TYPE.BANK,
-        `a BANK employee defaulted differently for ${JSON.stringify(fact)}`
+        expected,
+        `a BANK employee defaulted wrongly for ${JSON.stringify(fact)}`
       );
       assert.equal(row.pay_type_source, PAY_TYPE_SOURCE.EMPLOYEE_MASTER);
     }
@@ -681,11 +679,10 @@ describe("the monthly pay type", () => {
   });
 
   /*
-   * The exit badge survives as DISPLAY, because HR now has to move leavers by
-   * hand and needs to see who they are. It is dated - the question is whether
-   * they had left by the end of THIS month - and it moves no pay type.
+   * The exit is dated - the question is whether they had left by the end of
+   * THIS month - so a September exit does not turn August to CASH.
    */
-  it("the exit badge is dated, and the pay type ignores it", async () => {
+  it("the exit badge and the CASH default are dated", async () => {
     const usecase = buildUsecase(
       fakeRepo({
         population: [employee({ payment_type: 1, status: 0, resignation_date: "2026-09-10" })],
@@ -697,7 +694,7 @@ describe("the monthly pay type", () => {
     assert.equal(august.exited_in_month, false);
     assert.equal(september.exited_in_month, true);
     assert.equal(august.pay_type, PAY_TYPE.BANK);
-    assert.equal(september.pay_type, PAY_TYPE.BANK, "the badge changed; the pay type did not");
+    assert.equal(september.pay_type, PAY_TYPE.CASH, "the exit month defaults to CASH");
   });
 
   it("the snapshot still records the resignation date - settlement history needs it", async () => {
