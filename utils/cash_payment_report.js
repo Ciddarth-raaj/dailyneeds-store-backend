@@ -18,6 +18,11 @@ const { exitedByMonthEnd } = require("./payrun_eligibility");
  *                                         Total Net Pay, and the split by sheet
  *   Sheet 4  Cash Salary Acknowledgement  active employees' net pay with a
  *                                         blank signature column
+ *   Sheet 5  Contract Employees           Contract employees, paid to their
+ *                                         contractor: Present Days, Net Pay,
+ *                                         the contractor's commission
+ *                                         (₹20 per present day) and the Total
+ *                                         Payable to the contractor
  *
  * THE LAYOUT IS THE AUGUST 2026 WORKBOOK ACCOUNTS ALREADY USED
  * ("PayrollSummaryReport for Aug26.xlsx"): company name and "<report> - <Mon
@@ -32,10 +37,12 @@ const { exitedByMonthEnd } = require("./payrun_eligibility");
  * Payroll Register shows it. Nothing here prices payroll, re-reads attendance
  * or rounds a figure: a net pay that is not a whole rupee refuses the file.
  *
- * CONTRACT EMPLOYEES ARE NOT PAID HERE. An employee whose Employee Master
- * employment type is Contract is paid to their contractor: they are left out
- * of every sheet and total, named on the Denomination Total sheet, and their
- * payroll state does not hold the month up.
+ * CONTRACT EMPLOYEES ARE PAID TO THEIR CONTRACTOR, OFF A SHEET OF THEIR OWN.
+ * An employee whose Employee Master employment type is Contract is left out of
+ * the cash denomination sheets and totals and listed on the Contract
+ * Employees sheet instead, with the contractor's commission of
+ * `CONTRACTOR_COMMISSION_PER_DAY` for each Present Day. Like a Cash employee,
+ * their month must be approved & locked before the file is produced.
  *
  * ALL OR NOTHING, like the statutory files. A month in which any Cash employee
  * is not yet approved & locked is refused, because a cash sheet that silently
@@ -48,6 +55,9 @@ const { exitedByMonthEnd } = require("./payrun_eligibility");
 
 const FINALIZED = "APPROVED_LOCKED";
 const CASH = "CASH";
+
+/** Rupees paid to the contractor for each Present Day of each Contract employee. */
+const CONTRACTOR_COMMISSION_PER_DAY = 20;
 
 const MESSAGES = Object.freeze({
   NOT_FINALIZED: "Cash Payment Report can be generated only after payroll is finalized.",
@@ -136,14 +146,13 @@ function prepare({ period, rows, reference }) {
   }
   if (duplicates.length) throw integrity("An employee appears more than once in the Cash population", { employees: duplicates });
 
-  // Contract employees are paid to their contractor, not in cash: they are
-  // set aside first - named on the file, never paid on it, and their payroll
-  // state does not hold the month up.
-  const contract = rows.filter(isContract).map((r) => ({ ...employeeRef(r), net_pay: money(r.net_pay) })).sort(byOutletThenCode);
+  // Contract employees are paid to their contractor, off a sheet of their
+  // own: they are set aside first, out of the cash denomination totals.
+  const contractRows = rows.filter(isContract);
   const cash = rows.filter((r) => !isContract(r));
 
-  // Every Cash employee's month must be approved & locked.
-  const pending = cash.filter((r) => r.status !== FINALIZED);
+  // Every Cash and Contract employee's month must be approved & locked.
+  const pending = rows.filter((r) => r.status !== FINALIZED);
   if (pending.length) {
     throw new PayrollReportError(409, "PAYROLL_NOT_FINALIZED", MESSAGES.NOT_FINALIZED, {
       pending: pending.map((r) => ({ ...employeeRef(r), status: r.status || "NOT_CALCULATED" })),
@@ -157,6 +166,47 @@ function prepare({ period, rows, reference }) {
       employees: invalid.map(employeeRef),
     });
   }
+  const invalidContract = contractRows.filter((r) => !Number.isFinite(money(r.net_pay)));
+  if (invalidContract.length) {
+    throw new PayrollReportError(422, "INVALID_NET_PAY", "Some finalized Contract employees have no Net Pay recorded.", {
+      employees: invalidContract.map(employeeRef),
+    });
+  }
+  // The commission is paid on Present Days - the attendance month the payrun
+  // read. If attendance was recalculated since, that figure is no longer the
+  // one payroll was approved on, and the commission cannot be stated.
+  const noDays = contractRows.filter((r) => !Number.isFinite(money(r.present_days)));
+  if (noDays.length) {
+    throw new PayrollReportError(
+      422,
+      "PRESENT_DAYS_UNAVAILABLE",
+      "Present Days are not available for some Contract employees (attendance was recalculated after payroll, or is missing), so the contractor commission cannot be worked out. Recalculate and re-approve these employees.",
+      { employees: noDays.map(employeeRef) }
+    );
+  }
+  const contract = contractRows
+    .map((r) => {
+      const netPay = paise(money(r.net_pay)) / 100;
+      const presentDays = money(r.present_days);
+      const commission = paise(presentDays * CONTRACTOR_COMMISSION_PER_DAY) / 100;
+      return {
+        ...employeeRef(r),
+        present_days: presentDays,
+        net_pay: netPay,
+        commission,
+        total_payable: (paise(netPay) + paise(commission)) / 100,
+      };
+    })
+    .sort(byOutletThenCode)
+    .map(numberWithinOutlet);
+  const contractTotals = {
+    employees: contract.length,
+    present_days: contract.reduce((s, e) => s + e.present_days, 0),
+    net_pay: contract.reduce((s, e) => s + paise(e.net_pay), 0) / 100,
+    commission: contract.reduce((s, e) => s + paise(e.commission), 0) / 100,
+    total_payable: contract.reduce((s, e) => s + paise(e.total_payable), 0) / 100,
+  };
+
   const fractional = cash.filter((r) => paise(money(r.net_pay)) % 100 !== 0);
   if (fractional.length) {
     throw new PayrollReportError(
@@ -184,7 +234,7 @@ function prepare({ period, rows, reference }) {
     }))
     .sort(byOutletThenCode)
     .map((e) => ({ ...e, counts: denomination.breakdown(e.net_pay) }));
-  if (paid.length === 0) {
+  if (paid.length === 0 && contract.length === 0) {
     throw new PayrollReportError(404, "NO_CASH_EMPLOYEES", MESSAGES.NO_CASH_EMPLOYEES, { excluded, contract });
   }
   // Exit employees are paid off a sheet of their own; S.No restarts per
@@ -222,6 +272,8 @@ function prepare({ period, rows, reference }) {
     exit_employees: exitEmployees,
     excluded,
     contract,
+    contract_totals: contractTotals,
+    contractor_commission_per_day: CONTRACTOR_COMMISSION_PER_DAY,
     // Every figure below is the whole month's cash: active and exit together.
     total_net_pay: totalNetPay,
     denomination_totals: denominationTotals,
@@ -249,6 +301,7 @@ const SHEET = Object.freeze({
   EXIT: "Exit Employees",
   TOTAL: "Denomination Total",
   ACKNOWLEDGEMENT: "Cash Salary Acknowledgement",
+  CONTRACT: "Contract Employees",
 });
 
 /** Text a spreadsheet must never evaluate: a leading = + - @ is neutralised. */
@@ -507,7 +560,11 @@ function totalSheet(wb, data, grids) {
 
   const notes = [];
   if (data.contract && data.contract.length) {
-    notes.push(`Not included - Contract employees (paid directly to the contractor): ${data.contract.map((e) => `${e.employee_id} ${safeText(e.employee_name)}`).join(", ")}`);
+    notes.push(
+      `Not included - Contract employees (paid to the contractor; see the ${SHEET.CONTRACT} sheet): ${data.contract
+        .map((e) => `${e.employee_id} ${safeText(e.employee_name)}`)
+        .join(", ")}`
+    );
   }
   if (data.excluded.length) {
     notes.push(`Not included - zero or negative Net Pay (nothing payable in cash): ${data.excluded
@@ -581,6 +638,76 @@ function acknowledgementSheet(wb, data) {
   return ws;
 }
 
+/**
+ * Contract employees, paid to their contractor: Net Pay plus the contractor's
+ * commission of a fixed rate per Present Day. Commission and Total Payable are
+ * live formulas, and the total row is SUBTOTAL so a location filter gives that
+ * location's figure.
+ */
+function contractSheet(wb, data) {
+  const rate = data.contractor_commission_per_day;
+  const columns = [
+    { header: "S.No", width: 6 },
+    { header: "Employee Code", width: 10 },
+    { header: "Employee Name", width: 27 },
+    { header: "Location / Outlet", width: 17 },
+    { header: "Present Days", width: 10 },
+    { header: "Net Pay", width: 12 },
+    { header: `Contractor Commission (₹${rate} / day)`, width: 16 },
+    { header: "Total Payable", width: 13 },
+  ];
+  const lastCol = columns.length;
+  const ws = wb.addWorksheet(SHEET.CONTRACT, { views: [{ state: "frozen", ySplit: HEADER_ROW }] });
+  banner(ws, lastCol, { company: data.company, title: "Contract Employees - Contractor Payment", period: data.period, sizes: [14, 12] });
+  header(ws, HEADER_ROW, columns, { size: 10, height: 30 });
+
+  const list = data.contract || [];
+  if (list.length === 0) {
+    ws.mergeCells(FIRST_DATA, 1, FIRST_DATA, lastCol);
+    const cell = ws.getCell(FIRST_DATA, 1);
+    cell.value = "No Contract employees are paid in cash this month.";
+    cell.font = { name: FONT, italic: true, size: 10 };
+    cell.alignment = { horizontal: "center", vertical: "middle" };
+    cell.border = BORDER;
+    pageSetup(ws, { orientation: "landscape", lastCol, lastRow: FIRST_DATA, headerRow: HEADER_ROW });
+    return ws;
+  }
+
+  list.forEach((e, i) => {
+    const r = FIRST_DATA + i;
+    const row = ws.getRow(r);
+    row.values = [e.sno, e.employee_id, safeText(e.employee_name), safeText(e.outlet), e.present_days, e.net_pay];
+    row.getCell(7).value = { formula: `E${r}*${rate}`, result: e.commission };
+    row.getCell(8).value = { formula: `F${r}+G${r}`, result: e.total_payable };
+    style(ws, r, 1, lastCol, { font: { name: FONT, size: 10 }, border: BORDER, alignment: { horizontal: "center", vertical: "middle" } });
+    ws.getCell(r, 3).alignment = { horizontal: "left", vertical: "middle" };
+    ws.getCell(r, 4).alignment = { horizontal: "left", vertical: "middle" };
+    for (const c of [6, 7, 8]) ws.getCell(r, c).numFmt = INR;
+  });
+  const lastData = FIRST_DATA + list.length - 1;
+  ws.autoFilter = { from: { row: HEADER_ROW, column: 1 }, to: { row: lastData, column: lastCol } };
+
+  const totalRow = lastData + 1;
+  const t = data.contract_totals;
+  ws.mergeCells(totalRow, 1, totalRow, 4);
+  ws.getCell(totalRow, 1).value = "Total";
+  [
+    [5, t.present_days],
+    [6, t.net_pay],
+    [7, t.commission],
+    [8, t.total_payable],
+  ].forEach(([c, result]) => {
+    ws.getCell(totalRow, c).value = { formula: `SUBTOTAL(9,${colLetter(c)}${FIRST_DATA}:${colLetter(c)}${lastData})`, result };
+  });
+  style(ws, totalRow, 1, lastCol, { font: { name: FONT, bold: true, size: 10 }, border: BORDER, alignment: { horizontal: "center", vertical: "middle" } });
+  ws.getCell(totalRow, 1).alignment = { horizontal: "left", vertical: "middle" };
+  for (const c of [6, 7, 8]) ws.getCell(totalRow, c).numFmt = INR;
+  ws.getRow(totalRow).height = 18;
+
+  pageSetup(ws, { orientation: "landscape", lastCol, lastRow: totalRow, headerRow: HEADER_ROW });
+  return ws;
+}
+
 /** @param data `prepare`'s result plus `company`, the name for the banner. */
 async function buildWorkbook(data) {
   const wb = new ExcelJS.Workbook();
@@ -605,7 +732,8 @@ async function buildWorkbook(data) {
   });
   totalSheet(wb, content, [active, exit]);
   acknowledgementSheet(wb, content);
+  contractSheet(wb, content);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-module.exports = { MESSAGES, SHEET, prepare, buildWorkbook, filename, INR, COUNT };
+module.exports = { MESSAGES, SHEET, CONTRACTOR_COMMISSION_PER_DAY, prepare, buildWorkbook, filename, INR, COUNT };

@@ -139,33 +139,51 @@ describe("prepare - refusals", () => {
 });
 
 describe("prepare - Contract employees are paid by their contractor", () => {
-  it("a Contract employee is left out of the cash and named; Permanent and not-recorded stay", () => {
+  const contract = (id, net, days, over = {}) => row(id, net, { employment_type: "Contract", present_days: days, ...over });
+
+  it("a Contract employee is left out of the cash and listed with the contractor commission", () => {
     const data = prepare([
       row(1, 18760, { employment_type: "Permanent" }),
-      row(2, 12345, { employment_type: "Contract" }),
+      contract(2, 12345, 22),
       row(3, 700, { employment_type: null }),
     ]);
     assert.deepEqual(data.employees.map((e) => e.employee_id), [1, 3]);
     assert.equal(data.total_net_pay, 18760 + 700);
     assert.equal(data.denomination_amount, 18760 + 700);
-    assert.deepEqual(data.contract.map((e) => [e.employee_id, e.employee_name]), [[2, "Employee 2"]]);
+    assert.equal(cash.CONTRACTOR_COMMISSION_PER_DAY, 20);
+    assert.deepEqual(
+      data.contract.map((e) => [e.sno, e.employee_id, e.present_days, e.net_pay, e.commission, e.total_payable]),
+      [[1, 2, 22, 12345, 440, 12785]]
+    );
+    assert.deepEqual(data.contract_totals, { employees: 1, present_days: 22, net_pay: 12345, commission: 440, total_payable: 12785 });
   });
 
-  it("a Contract employee whose payroll is not finalized does not hold the month up", () => {
-    const data = prepare([row(1, 500), row(2, null, { status: "CALCULATED", employment_type: "Contract" })]);
-    assert.deepEqual(data.employees.map((e) => e.employee_id), [1]);
-    assert.deepEqual(data.contract.map((e) => e.employee_id), [2]);
-  });
-
-  it("a month whose only Cash employees are Contract gives the no-employees message", () => {
+  it("a Contract employee whose payroll is not finalized holds the month up", () => {
     assert.throws(
-      () => prepare([row(1, 500, { employment_type: "Contract" })], { finalized: 1, cash: { employees: 0, net_pay: 0 } }),
-      (e) => e.code === "NO_CASH_EMPLOYEES" && e.message === cash.MESSAGES.NO_CASH_EMPLOYEES && e.detail.contract[0].employee_id === 1
+      () => prepare([row(1, 500), contract(2, null, 10, { status: "CALCULATED" })]),
+      (e) => e.code === "PAYROLL_NOT_FINALIZED" && e.detail.pending[0].employee_id === 2
+    );
+  });
+
+  it("a Contract employee without Present Days refuses the file", () => {
+    assert.throws(() => prepare([row(1, 500), contract(2, 900, null)]), (e) => e.code === "PRESENT_DAYS_UNAVAILABLE" && e.detail.employees[0].employee_id === 2);
+  });
+
+  it("a month whose only Cash employees are Contract still produces the contract list", () => {
+    const data = prepare([contract(1, 500, 5)], { finalized: 1, cash: { employees: 0, net_pay: 0 } });
+    assert.equal(data.employees.length, 0);
+    assert.equal(data.contract_totals.total_payable, 600);
+  });
+
+  it("a month with no Cash and no Contract employees gives the no-employees message", () => {
+    assert.throws(
+      () => prepare([row(1, 0)], { finalized: 1, cash: { employees: 0, net_pay: 0 } }),
+      (e) => e.code === "NO_CASH_EMPLOYEES" && e.message === cash.MESSAGES.NO_CASH_EMPLOYEES
     );
   });
 
   it("a Contract employee counted by the payrun's own read would fail the reconciliation", () => {
-    const rows = [row(1, 500), row(2, 700, { employment_type: "Contract" })];
+    const rows = [row(1, 500), contract(2, 700, 3)];
     assert.throws(() => prepare(rows, { finalized: 2, cash: { employees: 2, net_pay: 1200 } }), (e) => e.code === "CASH_REPORT_INTEGRITY");
   });
 });
@@ -229,9 +247,11 @@ describe("workbook", () => {
   const rows = [row(12, 18760), row(7, 12345), row(30, 999, { store_name: "Velachery" }), row(9, 0)];
   const data = { ...prepare(rows), company: "DAILY NEEDS DEPARTMENT STORE" };
 
-  it("has the four sheets, in order", async () => {
+  it("has the five sheets, in order", async () => {
     const wb = await load(data);
-    assert.deepEqual(wb.worksheets.map((w) => w.name), ["Cash Denomination", "Exit Employees", "Denomination Total", "Cash Salary Acknowledgement"]);
+    assert.deepEqual(wb.worksheets.map((w) => w.name), [
+      "Cash Denomination", "Exit Employees", "Denomination Total", "Cash Salary Acknowledgement", "Contract Employees",
+    ]);
   });
 
   it("Cash Denomination: August's banner, header, live denomination formulas and row check", async () => {
@@ -347,14 +367,37 @@ describe("workbook", () => {
   });
 
   it("Denomination Total names the Contract employees left out", async () => {
-    const withContract = { ...prepare([...rows, row(40, 9000, { employment_type: "Contract" })]), company: "X" };
+    const withContract = { ...prepare([...rows, row(40, 9000, { employment_type: "Contract", present_days: 20 })]), company: "X" };
     const ws = (await load(withContract)).getWorksheet("Denomination Total");
     assert.equal(textOf(ws.getCell("C14")), 32104, "the Contract employee's pay is not in the cash total");
-    assert.equal(ws.getCell("A21").value, "Not included - Contract employees (paid directly to the contractor): 40 Employee 40");
+    assert.equal(ws.getCell("A21").value, "Not included - Contract employees (paid to the contractor; see the Contract Employees sheet): 40 Employee 40");
     assert.match(String(ws.getCell("A22").value), /zero or negative Net Pay.*9 Employee 9/);
     assert.equal(ws.pageSetup.printArea, "A1:C22");
     const grid = (await load(withContract)).getWorksheet("Cash Denomination");
     for (let r = 4; r <= 6; r += 1) assert.notEqual(grid.getCell(r, 2).value, 40);
+  });
+
+  it("Contract Employees: Present Days, Net Pay, ₹20/day commission and Total Payable, with totals", async () => {
+    const withContract = {
+      ...prepare([
+        ...rows,
+        row(40, 9000, { employment_type: "Contract", present_days: 20, store_name: "Warehouse" }),
+        row(41, 3040, { employment_type: "Contract", present_days: 8, store_name: "Warehouse" }),
+      ]),
+      company: "X",
+    };
+    const ws = (await load(withContract)).getWorksheet("Contract Employees");
+    assert.equal(ws.getCell("A2").value, "Contract Employees - Contractor Payment - Aug 2026");
+    assert.deepEqual(rowValues(ws, 3, 1, 8), [
+      "S.No", "Employee Code", "Employee Name", "Location / Outlet", "Present Days", "Net Pay", "Contractor Commission (₹20 / day)", "Total Payable",
+    ]);
+    assert.deepEqual(rowValues(ws, 4, 1, 6), [1, 40, "Employee 40", "Warehouse", 20, 9000]);
+    assert.deepEqual(ws.getCell("G4").value, { formula: "E4*20", result: 400 });
+    assert.deepEqual(ws.getCell("H4").value, { formula: "F4+G4", result: 9400 });
+    assert.deepEqual(ws.getCell("H5").value, { formula: "F5+G5", result: 3200 });
+    assert.equal(ws.getCell("A6").value, "Total");
+    assert.deepEqual(ws.getCell("G6").value, { formula: "SUBTOTAL(9,G4:G5)", result: 560 });
+    assert.deepEqual(ws.getCell("H6").value, { formula: "SUBTOTAL(9,H4:H5)", result: 12600 });
   });
 
   it("Exit Employees: own sheet with Last Working Day, denominations, signature; totals cover both sheets", async () => {

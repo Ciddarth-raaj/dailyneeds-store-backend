@@ -886,7 +886,7 @@ class PayrollReportService {
     const buffer = await cashPayment.buildWorkbook({ ...data, company: await this._companyName() });
     await this._audit(
       actor,
-      { dataset_key: CASH_PAYMENT_DATASET, field_keys: ["CASH_PAYMENT"], period, filters: {}, row_count: data.employees.length + data.exit_employees.length },
+      { dataset_key: CASH_PAYMENT_DATASET, field_keys: ["CASH_PAYMENT"], period, filters: {}, row_count: data.employees.length + data.exit_employees.length + data.contract.length },
       "xlsx"
     );
     return {
@@ -898,6 +898,7 @@ class PayrollReportService {
         total_net_pay: data.total_net_pay,
         excluded: data.excluded.length,
         contract: data.contract.length,
+        contract_total_payable: data.contract_totals.total_payable,
       },
     };
   }

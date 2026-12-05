@@ -33,6 +33,7 @@ const emp = (id, over = {}) => ({
   snapshot_pay_type: over.snapshot_pay_type || "CASH",
   employment_type: over.employment_type === undefined ? "Permanent" : over.employment_type,
   resignation_date: over.resignation_date || null,
+  present_days: over.present_days === undefined ? 26 : over.present_days,
   calc: over.calc === null ? null : { status: "APPROVED_LOCKED", pay_type: "CASH", net_pay: "18760.00", ...(over.calc || {}) },
 });
 
@@ -53,6 +54,7 @@ function fakeRepo(stored) {
           pay_type: payType(e),
           employment_type: e.employment_type,
           resignation_date: e.resignation_date,
+          present_days: e.present_days,
         })),
     payrunTotals: async (scope) => ({ finalized: inMonth(scope).filter((e) => e.calc && e.calc.status === "APPROVED_LOCKED").length }),
     cashPayrunTotals: async (scope) => {
@@ -90,19 +92,29 @@ describe("cashPaymentFile - population", () => {
     const file = await service.cashPaymentFile(EXPORTER, AUG, null);
     assert.equal(file.filename, "Cash Payment - Aug 2026.xlsx");
     assert.deepEqual((await employeesOf(file)).ids, [1, 3]);
-    assert.deepEqual(file.summary, { employees: 2, exit_employees: 0, total_net_pay: 18760 + 700, excluded: 0, contract: 0 });
+    assert.deepEqual(file.summary, { employees: 2, exit_employees: 0, total_net_pay: 18760 + 700, excluded: 0, contract: 0, contract_total_payable: 0 });
   });
 
-  it("Contract employees are paid by the contractor: excluded, even while their own payroll is pending", async () => {
+  it("Contract employees are out of the cash and on their own sheet, with the ₹20 / present day commission", async () => {
     const { service } = setup([
       emp(1),
-      emp(2, { employment_type: "Contract" }),
-      emp(3, { employment_type: "Contract", calc: { status: "CALCULATED" } }),
+      emp(2, { employment_type: "Contract", present_days: 22, calc: { net_pay: "8204.00" } }),
+      emp(3, { employment_type: "Contract", present_days: 8, calc: { net_pay: "2983.00" } }),
       emp(4, { employment_type: null, calc: { net_pay: "500.00" } }),
     ]);
     const file = await service.cashPaymentFile(EXPORTER, AUG, null);
-    assert.deepEqual((await employeesOf(file)).ids, [1, 4]);
-    assert.deepEqual(file.summary, { employees: 2, exit_employees: 0, total_net_pay: 18760 + 500, excluded: 0, contract: 2 });
+    const { wb, ids } = await employeesOf(file);
+    assert.deepEqual(ids, [1, 4]);
+    // 8204 + 2983 + 20 * (22 + 8)
+    assert.deepEqual(file.summary, { employees: 2, exit_employees: 0, total_net_pay: 18760 + 500, excluded: 0, contract: 2, contract_total_payable: 11787 });
+    const ws = wb.getWorksheet("Contract Employees");
+    assert.equal(ws.getCell("B4").value, 2);
+    assert.equal(ws.getCell("B5").value, 3);
+  });
+
+  it("a Contract employee whose own payroll is pending holds the file up", async () => {
+    const { service } = setup([emp(1), emp(3, { employment_type: "Contract", calc: { status: "CALCULATED" } })]);
+    await assert.rejects(service.cashPaymentFile(EXPORTER, AUG, null), (e) => e.code === "PAYROLL_NOT_FINALIZED");
   });
 
   it("exit employees are paid off their own sheet and counted in the month's cash", async () => {
@@ -111,7 +123,7 @@ describe("cashPaymentFile - population", () => {
     const { wb, ids } = await employeesOf(file);
     assert.deepEqual(ids, [1]);
     assert.equal(wb.getWorksheet("Exit Employees").getCell("B4").value, 2);
-    assert.deepEqual(file.summary, { employees: 2, exit_employees: 1, total_net_pay: 18760 + 700, excluded: 0, contract: 0 });
+    assert.deepEqual(file.summary, { employees: 2, exit_employees: 1, total_net_pay: 18760 + 700, excluded: 0, contract: 0, contract_total_payable: 0 });
   });
 
   it("the approved calculation's pay type wins over the payrun snapshot", async () => {

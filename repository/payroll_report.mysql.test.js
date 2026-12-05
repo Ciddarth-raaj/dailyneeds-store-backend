@@ -312,23 +312,27 @@ describe("payroll reports over real SQL", { skip: !URL && "ATTENDANCE_TEST_MYSQL
     assert.deepEqual(await repo.cashPayrunTotals({ ...NOV, store_ids: null }), { employees: 1, net_pay: 18760 });
     const file = await service.cashPaymentFile(ADMIN, NOV, null);
     assert.equal(file.filename, "Cash Payment - Nov 2026.xlsx");
-    assert.deepEqual(file.summary, { employees: 1, exit_employees: 0, total_net_pay: 18760, excluded: 1, contract: 0 });
+    assert.deepEqual(file.summary, { employees: 1, exit_employees: 0, total_net_pay: 18760, excluded: 1, contract: 0, contract_total_payable: 0 });
 
     // A Contract employee (current Employee Master) is paid by the contractor:
-    // out of the cash and of the reconciliation read alike.
+    // out of the cash and of the reconciliation read alike, and listed with
+    // the contractor commission on Present Days - which this calculation has
+    // no attendance month for, so the file is refused rather than guessed.
     await q("UPDATE payrun_employee_calculation SET net_pay = 700, total_earnings = 700 WHERE period_month = 11 AND employee_id = 3");
     await q("UPDATE new_employee SET employment_type = 'Contract' WHERE employee_id = 3");
     assert.equal(rows.length, 2);
-    assert.equal((await repo.listCashPayRows({ ...NOV, store_ids: null })).find((r) => r.employee_id === 3).employment_type, "Contract");
+    const contractRow = (await repo.listCashPayRows({ ...NOV, store_ids: null })).find((r) => r.employee_id === 3);
+    assert.equal(contractRow.employment_type, "Contract");
+    assert.equal(contractRow.present_days, null);
     assert.deepEqual(await repo.cashPayrunTotals({ ...NOV, store_ids: null }), { employees: 1, net_pay: 18760 });
-    assert.deepEqual((await service.cashPaymentFile(ADMIN, NOV, null)).summary, { employees: 1, exit_employees: 0, total_net_pay: 18760, excluded: 0, contract: 1 });
+    await assert.rejects(service.cashPaymentFile(ADMIN, NOV, null), (e) => e.code === "PRESENT_DAYS_UNAVAILABLE");
     await q("UPDATE new_employee SET employment_type = NULL WHERE employee_id = 3");
 
     // Resigned by 30 November: an exit employee - still paid in cash, off the
     // Exit Employees sheet.
     await q("UPDATE new_employee SET resignation_date = '2026-11-20' WHERE employee_id = 3");
     assert.equal((await repo.listCashPayRows({ ...NOV, store_ids: null })).find((r) => r.employee_id === 3).resignation_date, "2026-11-20");
-    assert.deepEqual((await service.cashPaymentFile(ADMIN, NOV, null)).summary, { employees: 2, exit_employees: 1, total_net_pay: 19460, excluded: 0, contract: 0 });
+    assert.deepEqual((await service.cashPaymentFile(ADMIN, NOV, null)).summary, { employees: 2, exit_employees: 1, total_net_pay: 19460, excluded: 0, contract: 0, contract_total_payable: 0 });
     await q("UPDATE new_employee SET resignation_date = NULL WHERE employee_id = 3");
 
     // Out of scope: nobody to pay.
