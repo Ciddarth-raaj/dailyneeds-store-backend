@@ -125,6 +125,10 @@ function normaliseRecord(raw) {
     party: {
       address: Array.isArray(party.address) ? party.address.slice(0, 4).map((a) => String(a).slice(0, 200)) : [],
       gstin: s(party.gstin, 20),
+      // the supplier's bank account the payment went to (from Tally)
+      account_no: s(party.account_no, 34),
+      ifsc: (s(party.ifsc, 11) || "").toUpperCase() || null,
+      bank_name: s(party.bank_name, 120),
     },
     tally_mobile: s(raw.tally_mobile, 32),
   };

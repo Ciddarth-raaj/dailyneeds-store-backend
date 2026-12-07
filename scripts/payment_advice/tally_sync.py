@@ -80,7 +80,13 @@ def to_record(r, ledgers):
         "reference_no": ref or None,
         "narration": r["narration"] or None,
         "bills": [{"ref": x["ref"], "type": x["type"], "amount": round(x["amount"], 2)} for x in r["bills"]],
-        "party": {"address": led.get("address", [])[:4], "gstin": led.get("gstin") or None},
+        "party": {
+            "address": led.get("address", [])[:4],
+            "gstin": led.get("gstin") or None,
+            # the account the money went to: the voucher's e-payment details,
+            # else the bank details on the supplier's ledger
+            **{k: v or None for k, v in (b.get("beneficiary") or led.get("beneficiary") or {}).items()},
+        },
         "tally_mobile": led.get("mobile") or led.get("phone") or None,
     }
 
@@ -126,7 +132,10 @@ def main():
     if a.dry_run:
         for x in records[:20]:
             print(f"  {x['voucher_no']:>6} | {x['ledger_name'][:35]:<35} | Rs {pa.inr(x['amount']):>14}"
-                  f" | bank date {x['bank_date']} | mobile {'yes' if x['tally_mobile'] else 'NO'}")
+                  f" | bank date {x['bank_date']} | mobile {'yes' if x['tally_mobile'] else 'NO'}"
+                  f" | a/c {x['party'].get('account_no') or 'NO'} {x['party'].get('ifsc') or ''}")
+        with_ac = sum(1 for x in records if x["party"].get("account_no"))
+        print(f"\n  {with_ac} of {len(records)} have the supplier's account number and IFSC")
         if len(records) > 20:
             print(f"  ... and {len(records) - 20} more")
         print(f"\nDRY RUN - {len(records)} record(s) would be pushed. Nothing sent.")

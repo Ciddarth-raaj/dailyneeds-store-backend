@@ -177,6 +177,10 @@ def _parse_ledgers(root):
             "parent": _txt(led, "PARENT"),
             "address": addr[:4],
             "gstin": gstin,
+            # ledger master bank details (PAYMENTDETAILS.LIST), used when the voucher has none
+            "beneficiary": next(
+                (x for x in (_beneficiary(pd) for pd in led.iter("PAYMENTDETAILS.LIST")) if x), {}
+            ) or _beneficiary(led),
         }
     return ledgers
 
@@ -248,6 +252,33 @@ def _tally_date(s):
         return None
 
 
+def _first(el, *tags):
+    """First non-empty text among `tags` under `el` (direct children first, then anywhere)."""
+    if el is None:
+        return ""
+    for t in tags:
+        v = _txt(el, t)
+        if v:
+            return v
+    for t in tags:
+        for x in el.iter(t):
+            if (x.text or "").strip():
+                return x.text.strip()
+    return ""
+
+
+def _beneficiary(el):
+    """Supplier bank account from a bank allocation or a ledger's payment details."""
+    acct = _first(el, "ACCOUNTNUMBER", "BENEFICIARYACCOUNTNUMBER", "BANKACCOUNTNUMBER")
+    acct = re.sub(r"\s+", "", acct)
+    ifsc = re.sub(r"\s+", "", _first(el, "IFSCODE", "IFSCCODE", "IFSC")).upper()
+    return {
+        "account_no": acct,
+        "ifsc": ifsc,
+        "bank_name": _first(el, "BANKNAME", "BENEFICIARYBANKNAME"),
+    } if (acct or ifsc) else {}
+
+
 def _bank_date(bank_allocs):
     """Reconciled (BRS) bank date: set by Tally when the entry is reconciled."""
     for b in bank_allocs:
@@ -289,6 +320,8 @@ def parse_payments(root, voucher_types, check_types=True):
                         "utr": _txt(b, "UTRNUMBER") if b is not None else "",
                         "instrument_date": _tally_date(_txt(b, "INSTRUMENTDATE")) if b is not None else None,
                         "bank_date": _bank_date(bank_allocs),
+                        # e-payment: Tally keeps the supplier's A/c no. and IFSC here
+                        "beneficiary": next((x for x in (_beneficiary(a) for a in bank_allocs) if x), {}),
                     }
                 continue
             bills = []

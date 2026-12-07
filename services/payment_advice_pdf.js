@@ -70,9 +70,12 @@ function adviceHtml(advice, env = process.env) {
     ["Bank date", prettyDate(advice.bank_date)],
     ["Mode", advice.payment_mode || "-"],
     ["Paid from", advice.bank_ledger || "-"],
+    party.account_no && ["Credited to A/c", [party.account_no, party.bank_name].filter(Boolean).join(" - ")],
+    party.ifsc && ["IFSC", party.ifsc],
     ["Reference / UTR", paymentReference(advice)],
     ["Voucher no.", advice.voucher_no || "-"],
   ]
+    .filter(Boolean)
     .map(([k, v]) => `<tr><td class="k">${h(k)}</td><td class="v">${h(v)}</td></tr>`)
     .join("");
 
