@@ -108,7 +108,16 @@ class Server {
 
     //Enable request compression
     app.use(compression());
-    app.use(bodyParser.json({ limit: "120mb" }));
+    app.use(
+      bodyParser.json({
+        limit: "120mb",
+        // Supplier Payment Advice: Meta signs its webhook over the exact bytes,
+        // so that one path keeps them. Nothing else changes.
+        verify: (req, _res, buf) => {
+          if (req.originalUrl && req.originalUrl.startsWith("/payment-advice/webhook")) req.rawBody = buf;
+        },
+      })
+    );
     app.use(
       bodyParser.urlencoded({
         // to support URL-encoded bodies
@@ -439,6 +448,10 @@ class Server {
     // LR Follow-up: the follow-ups and their history, the manual
     // "Create LR Follow-up" entry, and the one Transporter Master both
     // sources share.
+    // Supplier Payment Advice on WhatsApp (pushed by the Tally sync agent).
+    this.paymentAdviceRepo = require("./repository/payment_advice")(
+      this.mysql.connection
+    );
     this.lrFollowupRepo = require("./repository/lr_followup")(
       this.mysql.connection
     );
@@ -1511,6 +1524,19 @@ class Server {
     this.transporterMasterUsecase = require("./usecase/transporter_master")(
       this.transporterMasterRepo
     );
+    this.paymentAdviceUsecase = require("./usecase/payment_advice")(
+      this.paymentAdviceRepo,
+      {
+        pdf: require("./services/pdf"),
+        renderPdf: require("./services/payment_advice_pdf").renderAdvicePdf,
+        createWhatsapp: (cfg) =>
+          require("./services/whatsapp_cloud").createWhatsappCloud({
+            phoneNumberId: cfg.phoneNumberId,
+            accessToken: cfg.accessToken,
+            graphVersion: cfg.graphVersion,
+          }),
+      }
+    );
     this.lrFollowupUsecase = require("./usecase/lr_followup")(
       this.lrFollowupRepo,
       this.transporterMasterUsecase
@@ -2506,6 +2532,10 @@ class Server {
     app.use("/eb-master-list", ebMasterListRouter.getRouter());
     app.use("/ticket", ticketRouter.getRouter());
     app.use("/advance-request", advanceRequestRouter.getRouter());
+    app.use(
+      "/payment-advice",
+      require("./routes/payment_advice")(this.paymentAdviceUsecase, this.permissions).getRouter()
+    );
     app.use("/lr-followup/manual", lrFollowupManualRouter.getRouter());
     app.use("/lr-followup", lrFollowupRouter.getRouter());
     app.use("/transporter-master", transporterMasterRouter.getRouter());
@@ -2568,6 +2598,9 @@ class Server {
     // interrupted, and re-checks on a slow timer. It sends nothing that a
     // person did not queue by publishing or retrying.
     if (this.payslipNotificationUsecase) this.payslipNotificationUsecase.start();
+    // SUPPLIER PAYMENT ADVICE WORKER: sends PENDING advices only when
+    // PAYMENT_ADVICE_SEND_ENABLED=true; otherwise it only closes interrupted sends.
+    if (this.paymentAdviceUsecase) this.paymentAdviceUsecase.start();
     if (
       this.productUsecase &&
       typeof this.productUsecase.bootstrapDownloadJobsFromStore === "function"

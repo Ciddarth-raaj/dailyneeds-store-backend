@@ -267,6 +267,10 @@ const unProtectedRoutes = {
   "/telegram/payslips/pdf": { methods: { get: true, head: true } },
   "/telegram/payslips/pdf-link": { methods: { post: true } },
 
+  // Supplier Payment Advice: Meta's webhook. GET answers only with the
+  // configured verify token; POST is refused unless Meta's HMAC signature
+  // (META_APP_SECRET) matches - routes/payment_advice.js.
+  "/payment-advice/webhook": { methods: { get: true, post: true } },
   "/purchase-tally": { methods: { post: true } },
   "/purchase": { methods: { post: true } },
   // "/debit-note-tally": { methods: { post: true } },
