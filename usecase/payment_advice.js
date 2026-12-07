@@ -191,9 +191,11 @@ class PaymentAdviceUsecase {
     const result = { received: clean.length, created: 0, updated: 0, unchanged: 0, pending: 0, no_number: 0, skipped: 0 };
 
     for (const rec of clean) {
-      const st = initialStatus(rec, contacts.get(rec.ledger_name), startDate);
-      const row = { ...rec, ...st };
       const prev = existing.get(rec.source_key);
+      // A row a person chose to send stays wanted, whatever its date.
+      const forced = Boolean(prev && Number(prev.force_send) === 1);
+      const st = initialStatus(rec, contacts.get(rec.ledger_name), forced ? null : startDate);
+      const row = { ...rec, ...st };
       if (!prev) {
         await this.repo.insertAdvice(row);
         result.created += 1;

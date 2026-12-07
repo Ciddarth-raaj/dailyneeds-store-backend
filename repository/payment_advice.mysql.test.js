@@ -33,6 +33,7 @@ test("payment advice on MySQL", { skip: !URL_ && "set PA_TEST_MYSQL to a scratch
   const up = fs.readFileSync(path.join(MIG, "20270210120000-payment-advice-up.sql"), "utf8");
   await q(up);
   await q(up); // idempotent: tables IF NOT EXISTS, permission inserts guarded
+  await q(fs.readFileSync(path.join(MIG, "20270211120000-payment-advice-force-send-up.sql"), "utf8"));
   const keys = await q("SELECT permission_key FROM all_permissions ORDER BY permission_key");
   assert.deepStrictEqual(keys.map((k) => k.permission_key), ["ingest_payment_advice", "manage_payment_advice", "view_payment_advice"]);
 
@@ -82,6 +83,15 @@ test("payment advice on MySQL", { skip: !URL_ && "set PA_TEST_MYSQL to a scratch
   const after = (await q("SELECT status, read_at IS NOT NULL r, delivered_at IS NOT NULL d FROM payment_advice WHERE wa_message_id='wamid.1'"))[0];
   assert.deepStrictEqual({ ...after }, { status: "READ", r: 1, d: 1 });
 
+  // a person's Send goes out even before the start date, and the next sync
+  // does not re-skip it
+  await uc.resend((await q("SELECT payment_advice_id id FROM payment_advice WHERE ledger_name='Old'"))[0].id);
+  await uc.ingest([rec({ source_key: "g2|Old", ledger_name: "Old", bank_date: "20261130" })]);
+  assert.strictEqual((await q("SELECT status FROM payment_advice WHERE ledger_name='Old'"))[0].status, "PENDING");
+  await uc.pass();
+  assert.strictEqual(sends.length, 3);
+  assert.strictEqual((await q("SELECT status FROM payment_advice WHERE ledger_name='Old'"))[0].status, "SENT");
+
   // stale SENDING is closed, not re-sent
   await q("UPDATE payment_advice SET status='SENDING', claimed_at = NOW() - INTERVAL 1 HOUR WHERE ledger_name='Old'");
   assert.strictEqual(await repo.closeStaleSending(15 * 60 * 1000), 1);
@@ -89,7 +99,7 @@ test("payment advice on MySQL", { skip: !URL_ && "set PA_TEST_MYSQL to a scratch
 
   // list + summary
   const list = await uc.list({ from_date: "2026-12-01", to_date: "2026-12-31", status: "READ,SENT", limit: 10 });
-  assert.strictEqual(list.count, 2);
+  assert.strictEqual(list.count, 2); // Jayam READ + NoNum SENT (Old was closed as FAILED above)
   const sum = await uc.summary({});
   assert.strictEqual(sum.summary.READ.count, 1);
   assert.strictEqual(sum.summary.FAILED.count, 1);

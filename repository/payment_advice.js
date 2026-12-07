@@ -57,7 +57,7 @@ class PaymentAdviceRepository {
   async findBySourceKeys(keys) {
     if (!keys.length) return new Map();
     const rows = await this.q(
-      "SELECT payment_advice_id, source_key, status FROM payment_advice WHERE source_key IN (?)",
+      "SELECT payment_advice_id, source_key, status, force_send FROM payment_advice WHERE source_key IN (?)",
       [keys]
     );
     return new Map(rows.map((r) => [r.source_key, r]));
@@ -122,7 +122,8 @@ class PaymentAdviceRepository {
 
   /** Atomically move up to `limit` PENDING rows to SENDING under `token`. */
   async claim(token, limit, startDate) {
-    const where = startDate ? "AND bank_date >= ?" : "";
+    // A row a person queued by hand (force_send) goes whatever its date.
+    const where = startDate ? "AND (bank_date >= ? OR force_send = 1)" : "";
     const params = startDate ? [token, startDate, limit] : [token, limit];
     await this.q(
       `UPDATE payment_advice
@@ -206,10 +207,14 @@ class PaymentAdviceRepository {
     return rows[0] || null;
   }
 
-  /** FAILED / SKIPPED(manual) / NO_NUMBER back to PENDING (resend). */
+  /**
+   * FAILED / SKIPPED / NO_NUMBER back to PENDING (resend). Always a person's
+   * action, so it is marked force_send: it goes even if dated before the
+   * start date.
+   */
   async requeue(id, fromStatuses) {
     const res = await this.q(
-      `UPDATE payment_advice SET status = 'PENDING', skip_reason = NULL, failure_code = NULL, failure_reason = NULL
+      `UPDATE payment_advice SET status = 'PENDING', force_send = 1, skip_reason = NULL, failure_code = NULL, failure_reason = NULL
         WHERE payment_advice_id = ? AND status IN (?)`,
       [id, fromStatuses]
     );
