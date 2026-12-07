@@ -250,6 +250,24 @@ const esi = {
   employeeExemptionDailyWage: num("ESI_EMPLOYEE_EXEMPTION_DAILY_WAGE", 176),
 
   /**
+   * HOW ESI CONTRIBUTIONS ARE ROUNDED - NOT THE SAME AS PF.
+   *
+   * ESIC rounds a contribution UP to the next whole rupee (ESI (Central)
+   * Rules, r.51), and the portal applies it per IP for the employee's share:
+   * a 0.75% of 69.31 is filed as 70, never 69. Rounding to the nearest rupee
+   * left the November 2026 return 17 rupees short of what ESIC demanded, one
+   * rupee at a time, and the shortfall had to be paid without having been
+   * deducted from anybody.
+   *
+   * THE EMPLOYER'S SHARE IS CHARGED BY ESIC ON THE MONTH'S TOTAL WAGES and
+   * rounded up once (3.25% of 3,30,508 = 10,741.51, filed 10,742), so the
+   * challan figure is the ESIC file's `totals.challan`, not the sum of the
+   * per-employee figures below, which stay a per-head cost allocation.
+   */
+  employeeContributionRounding: process.env.ESI_EMPLOYEE_CONTRIBUTION_ROUNDING || "UP_RUPEE",
+  employerChallanRounding: process.env.ESI_EMPLOYER_CHALLAN_ROUNDING || "UP_RUPEE",
+
+  /**
    * THE CONTRIBUTION PERIODS, as the months they begin in: 1 April and
    * 1 October, each running to the day before the next one starts.
    *
@@ -335,6 +353,6 @@ const rounding = {
  * findable when a rate change turns out to have been wrong. Bump it whenever
  * a committed default above changes.
  */
-const configVersion = process.env.STATUTORY_CONFIG_VERSION || "M2-2026-09-17-PF-CEILING-25000-EPS-PF-APPLICABLE-AGE";
+const configVersion = process.env.STATUTORY_CONFIG_VERSION || "M2-2026-12-ESI-ROUND-UP-PF-WHOLE-RUPEE-WAGES";
 
 module.exports = { salary, pf, esi, wages, rounding, configVersion };

@@ -453,18 +453,29 @@ function calculatePf(context = {}, config = CONFIG) {
 
   const ceilings = resolvePfCeilings(context, config);
   const ceiling = toPaise(ceilings.wageCeiling);
+  /*
+   * THE PF WAGE IS FILED IN WHOLE RUPEES, AND THE CONTRIBUTIONS ARE CHARGED ON
+   * THE FILED WAGE. The ECR carries 14,808, not 14,807.69, and EPFO computes
+   * the shares from what it was given: 8.33% of 14,808 is 1,233.51, filed
+   * 1,234 - where 8.33% of 14,807.69 rounds to 1,233. Charging the filed wage
+   * is what keeps the payroll's figures equal to the return's. The wage itself
+   * is returned exact; exact (paisa) callers - `utils/pf_period.js` sums
+   * periods before rounding once - pass NONE and are charged exactly.
+   */
   const pfWage = cfg.applyCeilingToWage ? Math.min(basic, ceiling) : basic;
+  const whole = (p) => (config.rounding.contributionRounding === "NONE" ? p : roundContribution(p, "NEAREST_RUPEE"));
+  const filedPfWage = whole(pfWage);
 
-  const employeePf = roundContribution(percentOf(pfWage, cfg.employeeRatePercent), config.rounding.contributionRounding);
+  const employeePf = roundContribution(percentOf(filedPfWage, cfg.employeeRatePercent), config.rounding.contributionRounding);
   const employerTotal = roundContribution(
-    percentOf(pfWage, cfg.employerRatePercent),
+    percentOf(filedPfWage, cfg.employerRatePercent),
     config.rounding.contributionRounding
   );
 
   const edliWage =
     ceilings.edliWageCeiling === Infinity ? pfWage : Math.min(pfWage, toPaise(ceilings.edliWageCeiling));
-  const edli = roundContribution(percentOf(edliWage, cfg.edliRatePercent), config.rounding.contributionRounding);
-  const admin = roundContribution(percentOf(pfWage, cfg.adminRatePercent), config.rounding.contributionRounding);
+  const edli = roundContribution(percentOf(whole(edliWage), cfg.edliRatePercent), config.rounding.contributionRounding);
+  const admin = roundContribution(percentOf(filedPfWage, cfg.adminRatePercent), config.rounding.contributionRounding);
 
   // WHETHER EPS applies is PF Applicable + age only; the ceilings below decide
   // only how much wage it is charged on.
@@ -477,7 +488,7 @@ function calculatePf(context = {}, config = CONFIG) {
 
   if (eps.eligible === true) {
     epsWage = Math.min(pfWage, toPaise(ceilings.epsWageCeiling));
-    employerEps = roundContribution(percentOf(epsWage, cfg.epsRatePercent), config.rounding.contributionRounding);
+    employerEps = roundContribution(percentOf(whole(epsWage), cfg.epsRatePercent), config.rounding.contributionRounding);
     /*
      * EPF IS THE REMAINDER, NEVER ITS OWN PERCENTAGE. Computing it as
      * 3.67% would let rounding put the two halves a rupee away from the
@@ -508,6 +519,33 @@ function calculatePf(context = {}, config = CONFIG) {
     wage_ceiling: ceilings.wageCeiling,
     ceiling_version: ceilings.version,
     eps_eligibility: eps,
+  };
+}
+
+/**
+ * THE MONTH'S ESIC CHALLAN, AS THE PORTAL COMPUTES IT.
+ *
+ *   IP (employee) contribution: per IP, the stored `employee_esi` figures
+ *     added up - each already 0.75% rounded UP, as ESIC rounds it;
+ *   employer contribution: 3.25% of the month's TOTAL wages, rounded UP once.
+ *
+ * November 2026: wages 3,30,508, IP 2,496, employer 10,742 (3.25% of 3,30,508
+ * is 10,741.51), total 13,238. The per-employee employer figures add up to
+ * 10,743: they are a cost allocation, and not what ESIC collects.
+ */
+function esicChallan({ total_wages, ip_contribution }, config = CONFIG) {
+  const wages = toPaise(total_wages) || 0;
+  const ip = toPaise(ip_contribution) || 0;
+  const employer = roundContribution(
+    Math.floor(percentOf(wages, config.esi.employerRatePercent) + 1e-6), // whole paise, as for the IP share
+    config.esi.employerChallanRounding || "UP_RUPEE"
+  );
+  return {
+    total_wages: toRupees(wages),
+    ip_contribution: toRupees(ip),
+    employer_contribution: toRupees(employer),
+    total: toRupees(ip + employer),
+    employer_rate_percent: config.esi.employerRatePercent,
   };
 }
 
@@ -841,7 +879,7 @@ function calculateEsi(context = {}, config = CONFIG) {
      * the ceiling and the exemption, and charged at the rates is ONE figure.
      *
      * The ceiling and the exemption threshold are whole rupees (21,000 and
-     * 176 × 26 = 4,576), so rounding up never changes who is covered or who is
+     * 176 × the days paid), so rounding up never changes who is covered or who is
      * exempt: a wage is above a whole-rupee limit exactly when its rounded-up
      * figure is.
      */
@@ -869,13 +907,33 @@ function calculateEsi(context = {}, config = CONFIG) {
      * threshold and the EMPLOYER still pays in full. An exemption that zeroed
      * both would understate the employer cost, so the two are decided apart.
      */
-    const daily = Number(toRupees(wage)) / config.salary.salaryDaysPerMonth;
+    /*
+     * THE AVERAGE DAILY WAGE IS OVER THE DAYS WAGES WERE PAID FOR, not over a
+     * standard 26. An employee who left on the 6th and earned 2,308 for six
+     * days averaged 385 a day and pays the contribution; dividing by 26 put
+     * her at 89 and exempted her, and ESIC charged the share anyway. Without
+     * a paid-days figure (the Salary Master's standard full month) the month
+     * is the standard 26 days, which is what a full month's wage is for.
+     */
+    const paidDays = Number(context.esi_days);
+    const days =
+      Number.isFinite(paidDays) && paidDays > 0 ? paidDays : config.salary.salaryDaysPerMonth;
+    const daily = Number(toRupees(wage)) / days;
     const exempt =
       context.employee_contribution_exempt === true || daily <= cfg.employeeExemptionDailyWage;
 
+    /*
+     * Rounded UP, per IP, as ESIC files it - see `config/statutory.js#esi`.
+     * The share is taken in WHOLE PAISE first: 0.75% of 9,601 is 72.0075,
+     * and ESIC charges 72 - a fraction of a paisa is not a fraction of a
+     * rupee to round up - while 74.04 is charged 75.
+     */
     const employeeEsi = exempt
       ? 0
-      : roundContribution(percentOf(wage, cfg.employeeRatePercent), config.rounding.contributionRounding);
+      : roundContribution(
+          Math.floor(percentOf(wage, cfg.employeeRatePercent) + 1e-6),
+          cfg.employeeContributionRounding || config.rounding.contributionRounding
+        );
 
     return {
       status: STATUS.APPLIED,
@@ -1392,6 +1450,7 @@ module.exports = {
   ageYearsOn,
   /** Paise in, paise out: a contribution rounded by the configured convention. */
   roundContributionPaise: roundContribution,
+  esicChallan,
   laterOf,
   triState,
 };
