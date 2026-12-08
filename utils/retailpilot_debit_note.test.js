@@ -116,6 +116,15 @@ describe("mapDebitNotes", () => {
     assert.equal(d.PURCHASE_REF, "");
   });
 
+  it("imports a debit note the supplier has already settled (SUPPLIER_FULFILLED)", () => {
+    const { debitNotes, skipped } = mapDebitNotes(
+      [row({ recon_slug: "REC-31X94B", seq: 1633, status: "SUPPLIER_FULFILLED" })],
+      STORE_MAP
+    );
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(debitNotes.map((d) => [d.MPRH_PR_NO, d.MPRH_PR_REFNO]), [["REC-31X94B", "1633"]]);
+  });
+
   it("skips what cannot be imported, with the reason", () => {
     const { debitNotes, skipped } = mapDebitNotes(
       [

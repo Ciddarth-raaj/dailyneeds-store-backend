@@ -23,8 +23,15 @@ const LIMITS = {
   SUPPLIER_NAME: 100,
 };
 
-/** The only status that is a finished debit note; others are reported. */
-const SYNCED_STATUS = "SUBMITTED";
+/**
+ * Statuses of a finished debit note; others (drafts, cancelled ones) are
+ * reported. SUPPLIER_FULFILLED is a debit note the supplier has already
+ * settled - a return converted to a debit note and matched to the
+ * supplier's credit note, often the same day - so it can be past SUBMITTED
+ * before any run sees it. It keeps its number, so leaving it out left gaps
+ * in the series (Warehouse 1627-1635, Dec 2026).
+ */
+const SYNCED_STATUSES = ["SUBMITTED", "SUPPLIER_FULFILLED"];
 
 /**
  * Debit notes created in the last {days} days.
@@ -176,8 +183,8 @@ function mapDebitNotes(rows, storeMap) {
     const skip = (reason) => skipped.push({ recon_slug: slug, reason });
 
     const status = str(h.status);
-    if (status !== SYNCED_STATUS) {
-      skip(`status ${status || "(blank)"} - only ${SYNCED_STATUS} debit notes are imported`);
+    if (!SYNCED_STATUSES.includes(status)) {
+      skip(`status ${status || "(blank)"} - only ${SYNCED_STATUSES.join(" or ")} debit notes are imported`);
       continue;
     }
     const outletId = storeMap[str(h.store_id)];
@@ -309,4 +316,4 @@ function mapDebitNotes(rows, storeMap) {
   return { debitNotes, skipped };
 }
 
-module.exports = { buildDebitNoteQuery, mapDebitNotes, SYNCED_STATUS };
+module.exports = { buildDebitNoteQuery, mapDebitNotes, SYNCED_STATUSES };
