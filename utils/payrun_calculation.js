@@ -1011,7 +1011,19 @@ function computeCalculation(input = {}, config = CONFIG) {
     (pf.unresolved || []).forEach((u) => unresolved.push({ ...u, stage: "pf" }));
   }
 
-
+  /*
+   * NCP DAYS AS THE ECR FILES THEM. EPFO's rule is that where the EPF wages
+   * declared are 0, NCP days are the number of days IN THE MONTH - 30 for
+   * November, not the 26 base days the attendance engine counts. The ECR
+   * builder blocks any other figure (`payroll_statutory_files.js`
+   * NCP_ZERO_WAGES), so storing the base-day difference for a member on leave
+   * all month made the file refuse them and the return had to be corrected by
+   * hand. `ncpDays` above is still what apportions a split month's loss of pay.
+   */
+  let filedNcpDays = ncpDays;
+  if (asOfDate && pf.status === engine.STATUS.APPLIED && Number(pf.pf_wage) === 0) {
+    filedNcpDays = new Date(Date.UTC(Number(asOfDate.slice(0, 4)), Number(asOfDate.slice(5, 7)), 0)).getUTCDate();
+  }
 
   /* ------------------------------------------------------------ THE ESI */
 
@@ -1138,6 +1150,9 @@ function computeCalculation(input = {}, config = CONFIG) {
       {
         esi_applicable: snapshot.esi_applicable,
         esi_wage: esiWageRupees,
+        // The days wages were paid for: the average daily wage the low-wage
+        // exemption is tested on is over these, not over a standard 26.
+        esi_days: salaryDays,
         /*
          * `true` OR `undefined`, NEVER `false`, which is the shape the engine
          * documents: a proven continuation keeps somebody covered above the
@@ -1283,7 +1298,7 @@ function computeCalculation(input = {}, config = CONFIG) {
     edli_wage: pf.edli_wage ?? null,
     edli: pf.edli ?? null,
     pf_admin_charge: pf.pf_admin_charge ?? null,
-    ncp_days: ncpDays,
+    ncp_days: filedNcpDays,
     /**
      * THE AUDIT TRAIL OF THE STATUTORY RULE. Which ceiling version(s) charged
      * this month, the statutory configuration version, and - for a month cut

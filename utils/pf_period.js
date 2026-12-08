@@ -414,14 +414,33 @@ function calculatePfForMonth(input = {}, config = CONFIG) {
     : exact.employee_pf + exact.employer_pf_total + exact.edli + exact.pf_admin_charge;
 
   /* ------------------------------------- the month, rounded ONCE, to file */
+  /*
+   * AS THE ECR FILES IT: the month's wages in whole rupees, and each share
+   * charged on the whole-rupee wage. EPFO recomputes the shares from the
+   * wages in the return, so a share rounded from the exact (paisa) wage can
+   * land a rupee away from it - 8.33% of 14,807.69 is 1,233.48 (1,233) but
+   * EPFO charges 8.33% of 14,808 = 1,233.51 (1,234). Every share is linear in
+   * its wage, so the sum of the periods' wages charged once at the rate is the
+   * same money as the periods' exact shares added together, before rounding.
+   * `exact` above keeps the paisa figures for the audit trail.
+   */
   const mode = config.rounding.contributionRounding;
   const round = (p) => (p === null ? null : engine.roundContributionPaise(p, mode));
-  const employeePf = round(exact.employee_pf);
-  const employerTotal = round(exact.employer_pf_total);
-  const employerEps = round(exact.employer_eps);
+  const wholeWage = (p) => (p === null ? null : mode === "NONE" ? p : engine.roundContributionPaise(p, "NEAREST_RUPEE"));
+  const filedWage = {
+    pf_wage: wholeWage(exact.pf_wage),
+    eps_wage: wholeWage(exact.eps_wage),
+    edli_wage: wholeWage(exact.edli_wage),
+  };
+  const charge = (wage, rate, exactShare) =>
+    exactShare === null || wage === null ? null : round((wage * Number(rate)) / 100);
+  const cfgPf = config.pf;
+  const employeePf = charge(filedWage.pf_wage, cfgPf.employeeRatePercent, exact.employee_pf);
+  const employerTotal = charge(filedWage.pf_wage, cfgPf.employerRatePercent, exact.employer_pf_total);
+  const employerEps = charge(filedWage.eps_wage, cfgPf.epsRatePercent, exact.employer_eps);
   const employerEpf = employerTotal === null || employerEps === null ? null : employerTotal - employerEps;
-  const edli = round(exact.edli);
-  const admin = round(exact.pf_admin_charge);
+  const edli = charge(filedWage.edli_wage, cfgPf.edliRatePercent, exact.edli);
+  const admin = charge(filedWage.pf_wage, cfgPf.adminRatePercent, exact.pf_admin_charge);
 
   const pending = results.some((r) => r.pf.status === STATUS.PENDING);
   const anyApplied = results.some((r) => r.pf.status === STATUS.APPLIED);
@@ -448,6 +467,8 @@ function calculatePfForMonth(input = {}, config = CONFIG) {
   return {
     status,
     unresolved,
+    // The wages stay exact (the FAQ's 9,333.33); the ECR rounds them to the
+    // same whole rupees the shares above were charged on.
     pf_wage: rupees(exact.pf_wage),
     eps_wage: rupees(exact.eps_wage),
     edli_wage: rupees(exact.edli_wage),

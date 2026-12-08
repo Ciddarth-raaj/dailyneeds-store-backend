@@ -1,6 +1,7 @@
 const XLSX = require("xlsx");
 const epfoEcr = require("./epfo_ecr");
 const statutory = require("../config/statutory");
+const engine = require("./salary_engine");
 
 /**
  * Payroll Reports - the two STATUTORY files, validated. Pure.
@@ -376,6 +377,7 @@ function validateEsi({ rows = [], period, overrides = {} }) {
       ip_name: ipName(employee.employee_name),
       days: days === null ? 0 : days,
       wages: wages === null ? 0 : Math.round(wages * 100) / 100,
+      employee_esi: num(calculation.employee_esi) || 0,
       reason_code: derived.reason_code,
       last_working_day: derived.last_working_day,
     });
@@ -397,10 +399,23 @@ function validateEsi({ rows = [], period, overrides = {} }) {
       r.reason_code,
       ESIC_LWD_REQUIRED.has(r.reason_code) ? ddmmyyyy(r.last_working_day) : "",
     ]),
-    totals: ready.reduce(
-      (t, r) => ({ members: t.members + 1, wages: Math.round((t.wages + r.wages) * 100) / 100 }),
-      { members: 0, wages: 0 }
-    ),
+    totals: esicTotals(ready),
+  };
+}
+
+/**
+ * The ready members' totals and the month's ESIC CHALLAN. The challan is the
+ * salary engine's (`esicChallan`) - the employer's share is charged by ESIC on
+ * the month's total wages, which is the one ESI figure that is not the sum of
+ * the stored per-employee ones, and no rate is applied in this file.
+ */
+function esicTotals(ready) {
+  const wagesPaise = ready.reduce((t, r) => t + Math.round(Number(r.wages) * 100), 0);
+  const ipPaise = ready.reduce((t, r) => t + Math.round(Number(r.employee_esi) * 100), 0);
+  return {
+    members: ready.length,
+    wages: wagesPaise / 100,
+    challan: engine.esicChallan({ total_wages: wagesPaise / 100, ip_contribution: ipPaise / 100 }),
   };
 }
 
