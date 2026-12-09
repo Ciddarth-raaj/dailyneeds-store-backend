@@ -280,6 +280,55 @@ class EmployeeAadhaarVerificationRoutes {
     );
 
     /**
+     * ADD EMPLOYEE'S AADHAAR QR CHECK - `employee_create`, nothing more.
+     *
+     * It used to sit on the master router, under the blanket `guardWrite`,
+     * so the `aadhaar_number` in its body also demanded
+     * `edit_employee_sensitive`. Store managers hold `employee_create` but,
+     * rightly, not that key (it opens salary, bank, PAN, PF and ESI writes),
+     * so every manager's Add Employee ended at Verify with "You do not have
+     * permission to perform this action" - while HR, who hold it, never saw
+     * the problem.
+     *
+     * The four reasons at the top of this file apply here unchanged: the
+     * number is reduced to fingerprint + ciphertext + last four on the
+     * verification row and written to no employee column; the Joi schema is
+     * exact, so no other sensitive field can ride along; a specific key runs
+     * first; and the result reaches an employee only through the create,
+     * which still needs `employee_create`. No employee exists yet, so there
+     * is no branch to scope and no PENDING state to check.
+     */
+    router.post("/aadhaar/qr-verify", this.permissions.require(P.EMPLOYEE_CREATE), async (req, res) => {
+      try {
+        if (!this.aadhaar) {
+          res.json({ code: 503, msg: "Aadhaar verification is not configured on this server" });
+          res.end();
+          return;
+        }
+        const isValid = Joi.validate(req.body || {}, {
+          aadhaar_number: Joi.string().required(),
+          consent_given: Joi.boolean().required(),
+          qr_data: Joi.string().max(20000).required(),
+        });
+        if (isValid.error !== null) throw isValid.error;
+
+        res.json(
+          await this.aadhaar.verifyQr(
+            {
+              aadhaar_number: req.body.aadhaar_number,
+              consent_given: req.body.consent_given,
+              qr_data: req.body.qr_data,
+            },
+            { actorEmployeeId: this._actor(req), ip: getClientIp(req) }
+          )
+        );
+      } catch (err) {
+        this._fail(res, err);
+      }
+      res.end();
+    });
+
+    /**
      * The Secure QR alternative to DigiLocker, for an employee who already
      * exists. The same five guards as the DigiLocker pair, and the session is
      * bound to THIS employee exactly as an initiate binds it.
