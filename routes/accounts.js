@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const Joi = require("@hapi/joi");
 const { walletValues } = require("../utils/account_wallet");
+const { tenderValues } = require("../utils/account_tender");
 
 class AccountsRoutes {
   constructor(accountsUsecase, tallyUsecase) {
@@ -132,7 +133,11 @@ class AccountsRoutes {
           cash_handover_100: Joi.number().default(0),
           cash_handover_200: Joi.number().default(0),
           cash_handover_500: Joi.number().default(0),
-          card_sales: Joi.number().required(),
+          // Card Sales = Card + EDC + UPI, set by tenderValues().
+          card_sales: Joi.number().allow("", null).optional(),
+          card_amount: Joi.number().allow("", null).optional(),
+          edc_amount: Joi.number().allow("", null).optional(),
+          upi_amount: Joi.number().allow("", null).optional(),
           loyalty: Joi.number().required(),
           sales_return: Joi.number().required(),
           // Optional; checked for range and decimals by walletValues().
@@ -160,6 +165,7 @@ class AccountsRoutes {
         req.body.user_id = req.decoded.id;
         // Omitted wallet amounts are stored as 0 on a new sheet.
         Object.assign(req.body, walletValues(req.body));
+        Object.assign(req.body, tenderValues(req.body));
 
         const result = await this.accountsUsecase.createAccount(req.body);
         res.json(result);
@@ -189,7 +195,11 @@ class AccountsRoutes {
           cash_handover_100: Joi.number().default(0),
           cash_handover_200: Joi.number().default(0),
           cash_handover_500: Joi.number().default(0),
-          card_sales: Joi.number().required(),
+          // Card Sales = Card + EDC + UPI, set by tenderValues().
+          card_sales: Joi.number().allow("", null).optional(),
+          card_amount: Joi.number().allow("", null).optional(),
+          edc_amount: Joi.number().allow("", null).optional(),
+          upi_amount: Joi.number().allow("", null).optional(),
           loyalty: Joi.number().required(),
           sales_return: Joi.number().required(),
           // Optional; checked for range and decimals by walletValues().
@@ -218,6 +228,7 @@ class AccountsRoutes {
         // An omitted wallet amount stays null, which the update leaves as
         // it is - it is never reset to 0.
         Object.assign(account, walletValues(account));
+        Object.assign(account, tenderValues(account));
 
         const result = await this.accountsUsecase.updateAccount(account);
         res.json(result);

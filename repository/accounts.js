@@ -13,8 +13,9 @@ class AccountsRepository {
           cash_handover_10, cash_handover_20, cash_handover_50, cash_handover_100, 
           cash_handover_200, cash_handover_500, card_sales, loyalty, sales_return, 
           wallet_receipt, wallet_payment,
+          card_amount, edc_amount, upi_amount,
           cashier_id, user_id, store_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 0), IFNULL(?, 0), ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), ?, ?, ?)`,
         [
           account.date,
           account.no_of_bills,
@@ -33,6 +34,9 @@ class AccountsRepository {
           account.sales_return,
           account.wallet_receipt ?? null,
           account.wallet_payment ?? null,
+          account.card_amount ?? null,
+          account.edc_amount ?? null,
+          account.upi_amount ?? null,
           account.cashier_id,
           account.user_id,
           account.store_id,
@@ -183,6 +187,9 @@ class AccountsRepository {
           cash_handover_500 = ?, card_sales = ?, loyalty = ?, sales_return = ?, 
           wallet_receipt = COALESCE(?, wallet_receipt),
           wallet_payment = COALESCE(?, wallet_payment),
+          card_amount = COALESCE(?, card_amount),
+          edc_amount = COALESCE(?, edc_amount),
+          upi_amount = COALESCE(?, upi_amount),
           cashier_id = ?, user_id = ?
         WHERE accounts_id = ?`,
         [
@@ -204,6 +211,10 @@ class AccountsRepository {
           // null (omitted) keeps the stored wallet amount.
           account.wallet_receipt ?? null,
           account.wallet_payment ?? null,
+          // null (omitted) keeps the stored tender split.
+          account.card_amount ?? null,
+          account.edc_amount ?? null,
+          account.upi_amount ?? null,
           account.cashier_id,
           account.user_id,
           account.accounts_id,
@@ -1166,6 +1177,9 @@ class AccountsRepository {
               'no_of_bills', IFNULL(a.no_of_bills, 0),
               'total_sales', IFNULL(a.total_sales, 0),
               'card_sales', IFNULL(a.card_sales, 0),
+              'card_amount', IFNULL(a.card_amount, 0),
+              'edc_amount', IFNULL(a.edc_amount, 0),
+              'upi_amount', IFNULL(a.upi_amount, 0),
               'loyalty', IFNULL(a.loyalty, 0),
               'sales_return', IFNULL(a.sales_return, 0),
               'wallet_receipt', IFNULL(a.wallet_receipt, 0),
