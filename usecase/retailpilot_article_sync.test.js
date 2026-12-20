@@ -35,13 +35,12 @@ describe("itemFactRows", () => {
   });
 });
 
-describe("product sync sets purchase return and shelf life", () => {
+describe("product sync: masterhub first, purchase return and shelf life", () => {
   // Article 1 keeps its old item code 33097; article 2 is item 2.
   const articles = [
     { article_id: 1, external_id: "33097", article_name: "gold winner oil 1l", preparation_type: "trade_as_is" },
     { article_id: 2, external_id: null, article_name: "amul taaza 500ml", preparation_type: "trade_as_is" },
   ];
-  const runway = { isConfigured: () => true, queryAll: async (q) => (/article_taxonomy/.test(q) ? [] : articles) };
   const repo = () => {
     const r = { written: null };
     r.getProductIdsByArticleId = async () => new Map([[1, 33097]]);
@@ -52,17 +51,45 @@ describe("product sync sets purchase return and shelf life", () => {
     r.upsertProducts = async (rows) => (r.written = rows);
     return r;
   };
-  const masterhub = (rows, err) => ({
-    isConfigured: () => true,
-    queryAll: async () => {
-      if (err) throw err;
-      return rows;
-    },
+  /** A SPECTRA stub; `refuse` = a regex of queries it refuses (whitelist_violation). */
+  const client = ({ attributes = [], refuse = null, name }) => {
+    const c = { name, queries: [], isConfigured: () => true };
+    c.queryAll = async (q) => {
+      c.queries.push(q);
+      if (refuse && refuse.test(q)) throw Object.assign(new Error("not available"), { spectraError: "whitelist_violation" });
+      if (/article_store_attributes/.test(q)) return attributes;
+      if (/article_taxonomy/.test(q)) return [];
+      return articles;
+    };
+    return c;
+  };
+
+  it("reads the articles from masterhub's own tables, not through runway", async () => {
+    const runway = client({ name: "runway" });
+    const masterhub = client({ name: "masterhub" });
+    const out = await buildSync(runway, repo(), masterhub).run();
+    assert.equal(out.read_from, "masterhub");
+    assert.equal(runway.queries.length, 0);
+    assert.match(masterhub.queries[0], /FROM public\.articles/);
+    assert.match(masterhub.queries[1], /FROM derived\.article_taxonomy t\s+JOIN derived\.hierarchy_master h/);
+  });
+
+  it("falls back to runway (masterhub.* tables) when masterhub refuses, and says so", async () => {
+    const runway = client({ name: "runway" });
+    const masterhub = client({ name: "masterhub", refuse: /public\.articles/ });
+    const rp = repo();
+    const out = await buildSync(runway, rp, masterhub).run();
+    assert.equal(out.code, 200);
+    assert.equal(out.read_from, "runway (fallback)");
+    assert.equal(out.masterhub_error, "whitelist_violation");
+    assert.match(runway.queries[0], /FROM masterhub\.articles/);
+    assert.equal(rp.written.length, 2);
   });
 
   it("matches attributes by article id, so an item with an old code gets its own values", async () => {
     const rp = repo();
-    const out = await buildSync(runway, rp, masterhub([R(1, RET, "false"), R(1, LIFE, "365"), R(2, RET, "true")])).run();
+    const masterhub = client({ name: "masterhub", attributes: [R(1, RET, "false"), R(1, LIFE, "365"), R(2, RET, "true")] });
+    const out = await buildSync(client({ name: "runway" }), rp, masterhub).run();
     assert.equal(out.code, 200);
     const by = new Map(rp.written.map((p) => [p.product_id, p]));
     assert.equal(by.get(33097).purchase_return_allowed, 0);
@@ -73,10 +100,10 @@ describe("product sync sets purchase return and shelf life", () => {
     assert.equal(out.attributes.with_shelf_life, 1);
   });
 
-  it("a masterhub refusal does not stop the product sync; the two fields are left as they are", async () => {
+  it("an attribute refusal does not stop the product sync; the two fields are left as they are", async () => {
     const rp = repo();
-    const refused = Object.assign(new Error("no"), { spectraError: "whitelist_violation" });
-    const out = await buildSync(runway, rp, masterhub(null, refused)).run();
+    const masterhub = client({ name: "masterhub", refuse: /article_store_attributes/ });
+    const out = await buildSync(client({ name: "runway" }), rp, masterhub).run();
     assert.equal(out.code, 200);
     assert.equal(rp.written.length, 2);
     assert.ok(rp.written.every((p) => p.purchase_return_allowed === undefined && p.shelf_life_days === undefined));

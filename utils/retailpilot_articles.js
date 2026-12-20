@@ -4,7 +4,7 @@
  *
  * Item code: product_id is RetailPilot's article id. An article that is
  * already here keeps its product (found by product_table.retailpilot_article_id,
- * else by its old code, masterhub.articles.external_id = legacy_code); a new
+ * else by its old code, articles.external_id = legacy_code); a new
  * one gets its article id. The old code is only ever stored, in legacy_code,
  * never used as an id. Old codes run 2-52,018 and RetailPilot ids start at
  * 100,001, so the two never meet.
@@ -26,19 +26,32 @@ const LEVELS = {
 const LEVEL_ORDER = ["department", "category", "subcategory", "brand"];
 const MANUFACTURER_LEVEL = "manufacturer-cpg";
 
-function buildArticleQuery() {
+/**
+ * Where the article master is read. masterhub owns the articles, so its own
+ * address comes first: public.articles and derived.article_taxonomy /
+ * derived.hierarchy_master (as the Article Store Master report reads them).
+ * runway's address shows the same tables as masterhub.* and is the fallback.
+ */
+const ARTICLE_SOURCES = {
+  masterhub: { articles: "public.articles", taxonomy: "derived.article_taxonomy", hierarchy: "derived.hierarchy_master" },
+  runway: { articles: "masterhub.articles", taxonomy: "masterhub.article_taxonomy", hierarchy: "masterhub.hierarchy_master" },
+};
+
+function buildArticleQuery(source = "masterhub") {
+  const t = ARTICLE_SOURCES[source];
   return `
 SELECT slug AS article_id, external_id, article_name, preparation_type
-FROM masterhub.articles
+FROM ${t.articles}
 ORDER BY slug
 `;
 }
 
-function buildTaxonomyQuery() {
+function buildTaxonomyQuery(source = "masterhub") {
+  const t = ARTICLE_SOURCES[source];
   return `
 SELECT t.article_id, t.level_id, t.hierarchy_id, h.hierarchy_name
-FROM masterhub.article_taxonomy t
-JOIN masterhub.hierarchy_master h ON h.hierarchy_id = t.hierarchy_id AND h.level_id = t.level_id
+FROM ${t.taxonomy} t
+JOIN ${t.hierarchy} h ON h.hierarchy_id = t.hierarchy_id AND h.level_id = t.level_id
 ORDER BY t.article_id, t.level_id
 `;
 }
@@ -240,6 +253,7 @@ module.exports = {
   itemFactRows,
   LEVELS,
   LEVEL_ORDER,
+  ARTICLE_SOURCES,
   buildArticleQuery,
   buildTaxonomyQuery,
   resolveProductIds,

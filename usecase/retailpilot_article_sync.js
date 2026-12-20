@@ -11,13 +11,17 @@ const A = require("../utils/retailpilot_articles");
  */
 class RetailPilotArticleSync {
   /**
-   * @param attributeSpectra masterhub client for the article attributes;
-   *   without it (or if masterhub refuses) the two fields keep their values.
+   * @param spectra runway client: the fallback route to the article master.
+   * @param masterhub masterhub client: the owner of the articles, read
+   *   first; also the article attributes (purchase return, shelf life).
+   *   Without it the products come through runway and the two fields keep
+   *   their values.
    */
-  constructor(spectra, masterRepo, attributeSpectra = null) {
+  constructor(spectra, masterRepo, masterhub = null) {
     this.spectra = spectra;
     this.masterRepo = masterRepo;
-    this.attributeSpectra = attributeSpectra;
+    this.masterhub = masterhub;
+    this.attributeSpectra = masterhub;
     this.running = false;
   }
 
@@ -26,7 +30,8 @@ class RetailPilotArticleSync {
    *   productIdOf is what the stock sync keys batches on.
    */
   async run({ dryRun = false } = {}) {
-    if (!this.spectra.isConfigured()) {
+    const configured = (c) => Boolean(c && c.isConfigured());
+    if (!configured(this.masterhub) && !configured(this.spectra)) {
       return { code: 400, message: "RetailPilot is not configured (RETAILPILOT_SPECTRA_URL / RETAILPILOT_SPECTRA_KEY)" };
     }
     if (this.running) {
@@ -34,8 +39,7 @@ class RetailPilotArticleSync {
     }
     this.running = true;
     try {
-      const articles = await this.spectra.queryAll(A.buildArticleQuery());
-      const taxonomyRows = await this.spectra.queryAll(A.buildTaxonomyQuery());
+      const { articles, taxonomyRows, readFrom, masterhubError } = await this._readArticles();
       if (articles.length === 0) {
         return { code: 400, message: "RetailPilot returned no articles; nothing was changed." };
       }
@@ -77,6 +81,8 @@ class RetailPilotArticleSync {
       const newProducts = products.filter((p) => !existing.has(p.product_id));
 
       const summary = {
+        read_from: readFrom,
+        ...(masterhubError ? { masterhub_error: masterhubError } : {}),
         articles: articles.length,
         products_existing: products.length - newProducts.length,
         products_new: newProducts.length,
@@ -109,6 +115,41 @@ class RetailPilotArticleSync {
     }
   }
 }
+
+/**
+ * Articles and their taxonomy: from masterhub's own address; if masterhub is
+ * not configured, refuses or fails, the same tables through runway, so the
+ * 6:00 product update still happens. read_from says which was used.
+ */
+RetailPilotArticleSync.prototype._readArticles = async function () {
+  let masterhubError = null;
+  if (this.masterhub && this.masterhub.isConfigured()) {
+    try {
+      const articles = await this.masterhub.queryAll(A.buildArticleQuery("masterhub"));
+      const taxonomyRows = await this.masterhub.queryAll(A.buildTaxonomyQuery("masterhub"));
+      if (articles.length) return { articles, taxonomyRows, readFrom: "masterhub" };
+      masterhubError = "masterhub returned no articles";
+    } catch (err) {
+      masterhubError = (err && (err.spectraError || err.message)) || String(err);
+      logger.Log({
+        level: logger.LEVEL.ERROR,
+        component: "USECASE.RETAILPILOT_ARTICLE_SYNC",
+        code: "USECASE.RETAILPILOT_ARTICLE_SYNC.MASTERHUB_READ",
+        description: String(err),
+        category: "",
+        ref: {},
+      });
+    }
+  } else {
+    masterhubError = "masterhub not configured";
+  }
+  if (!this.spectra || !this.spectra.isConfigured()) {
+    throw new Error(`Could not read articles from masterhub (${masterhubError}) and runway is not configured`);
+  }
+  const articles = await this.spectra.queryAll(A.buildArticleQuery("runway"));
+  const taxonomyRows = await this.spectra.queryAll(A.buildTaxonomyQuery("runway"));
+  return { articles, taxonomyRows, readFrom: "runway (fallback)", masterhubError };
+};
 
 RetailPilotArticleSync.prototype._attributes = async function () {
   const none = (error) => ({ facts: null, summary: () => ({ read: false, error }) });

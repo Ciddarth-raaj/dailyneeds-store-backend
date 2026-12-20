@@ -32,7 +32,7 @@ const SYNCS = [
     key: "products",
     log_type: "product_sync",
     label: "Products",
-    description: "Product master: new items, names, departments, categories, subcategories, brands, purchase return (Y/N) and shelf life (days)",
+    description: "Product master from masterhub: new items, names, departments, categories, subcategories, brands, purchase return (Y/N) and shelf life (days)",
     schedule: (c) => (c.stockSyncEnabled ? "Daily 6:00 AM (with Stock & Prices)" : "Not scheduled"),
     crons: (c) => (c.stockSyncEnabled ? ["0 6 * * *"] : []),
     // The scheduled product sync runs inside the 6:00 Stock & Prices run,
