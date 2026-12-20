@@ -25,7 +25,16 @@ class ExpiryLogUsecase {
       items.map((i) => i.product_id),
       outletId
     );
-    return items.map((i) => ({ ...i, mrp: mrp.has(i.product_id) ? mrp.get(i.product_id) : null }));
+    const facts = typeof this.repo.itemFacts === "function" ? await this.repo.itemFacts(items.map((i) => i.product_id)) : new Map();
+    return items.map((i) => {
+      const f = facts.get(Number(i.product_id)) || {};
+      return {
+        ...i,
+        mrp: mrp.has(i.product_id) ? mrp.get(i.product_id) : null,
+        return_allowed: f.return_allowed == null ? null : f.return_allowed,
+        shelf_life: f.shelf_life || null,
+      };
+    });
   }
 
   /** Scan → item(s). 404 when the barcode is not in the copy. */

@@ -34,6 +34,11 @@ const MASTER_MRP = `(SELECT bd.mrp FROM offers_v3_batch_data bd
      WHERE bd.item_code = e.item_code AND bd.mrp > 0
      ORDER BY (bd.outlet_id = e.outlet_id) DESC, bd.price_uploaded_at DESC LIMIT 1)`;
 
+// Purchase return (RetailPilot copy, item_return_flag): 1, 0, or NULL when
+// RetailPilot has no value. Shelf life: the item's Shelf Life capture.
+const RETURN_ALLOWED = (col) => `(SELECT MIN(rf.return_allowed) FROM item_return_flag rf WHERE rf.product_id = ${col})`;
+const ITEM_SHELF_LIFE = (col, field) => `(SELECT MIN(sl.${field}) FROM item_shelf_life sl WHERE sl.item_code = ${col})`;
+
 const LOG_SELECT = `
   e.id, e.outlet_id, e.outlet_code, ${outletName("e.outlet_id")} AS outlet_name, e.item_code, e.item_name,
   e.capture_mode, e.match_source, e.scanned_barcode, e.mrp,
@@ -48,7 +53,11 @@ const LOG_SELECT = `
   b.brand_name, pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name,
   CASE WHEN e.expiry_date IS NULL THEN NULL ELSE DATEDIFF(e.expiry_date, ?) END AS days_left,
   ${MASTER_MRP} AS master_mrp,
-  ROUND(e.qty * COALESCE(e.mrp, ${MASTER_MRP}), 2) AS value_at_mrp`;
+  ROUND(e.qty * COALESCE(e.mrp, ${MASTER_MRP}), 2) AS value_at_mrp,
+  ${RETURN_ALLOWED("e.item_code")} AS return_allowed,
+  ${ITEM_SHELF_LIFE("e.item_code", "shelf_life_value")} AS item_shelf_life_value,
+  ${ITEM_SHELF_LIFE("e.item_code", "shelf_life_unit")} AS item_shelf_life_unit,
+  ${ITEM_SHELF_LIFE("e.item_code", "shelf_life_days")} AS item_shelf_life_days`;
 
 const LOG_FROM = `
   FROM expiry_log e
@@ -296,6 +305,8 @@ class ExpiryLogRepository {
       params.push(filters.supplier);
     }
     if (filters.notInMaster) where.push("e.item_code IS NULL");
+    if (filters.returnFlag === "no") where.push(`${RETURN_ALLOWED("e.item_code")} = 0`);
+    if (filters.returnFlag === "yes") where.push(`${RETURN_ALLOWED("e.item_code")} = 1`);
     if (filters.q) {
       where.push("(LOWER(e.item_name) LIKE ? OR CAST(e.item_code AS CHAR) = ?)");
       params.push(`%${escapeLike(String(filters.q).toLowerCase())}%`, String(filters.q).trim());
@@ -336,6 +347,53 @@ class ExpiryLogRepository {
         "UPSERT_BARCODES"
       );
     }
+  }
+
+  /** Return flag and Shelf Life capture of these items: Map product_id -> facts. */
+  async itemFacts(productIds) {
+    const out = new Map();
+    if (!productIds.length) return out;
+    const ids = [...new Set(productIds.map(Number))];
+    const [flags, lives] = await Promise.all([
+      this._query(
+        `SELECT product_id, return_allowed FROM item_return_flag WHERE product_id IN (${marks(ids.length)})`,
+        ids,
+        "RETURN_FLAGS"
+      ),
+      this._query(
+        `SELECT item_code, shelf_life_value, shelf_life_unit, shelf_life_days FROM item_shelf_life WHERE item_code IN (${marks(ids.length)})`,
+        ids,
+        "SHELF_LIVES"
+      ),
+    ]);
+    ids.forEach((id) => out.set(id, { return_allowed: null, shelf_life: null }));
+    flags.forEach((r) => (out.get(Number(r.product_id)).return_allowed = Number(r.return_allowed)));
+    lives.forEach((r) => {
+      out.get(Number(r.item_code)).shelf_life = {
+        value: r.shelf_life_value,
+        unit: r.shelf_life_unit,
+        days: r.shelf_life_days,
+      };
+    });
+    return out;
+  }
+
+  async upsertReturnFlags(rows, syncedAt) {
+    for (let i = 0; i < rows.length; i += 1000) {
+      const part = rows.slice(i, i + 1000);
+      await this._query(
+        `INSERT INTO item_return_flag (product_id, return_allowed, synced_at)
+         VALUES ${part.map(() => "(?, ?, ?)").join(", ")}
+         ON DUPLICATE KEY UPDATE return_allowed = VALUES(return_allowed), synced_at = VALUES(synced_at)`,
+        part.flatMap((r) => [r.product_id, r.return_allowed ? 1 : 0, syncedAt]),
+        "UPSERT_RETURN_FLAGS"
+      );
+    }
+  }
+
+  async deleteReturnFlagsBefore(syncedAt) {
+    const res = await this._query(`DELETE FROM item_return_flag WHERE synced_at < ?`, [syncedAt], "DELETE_RETURN_FLAGS");
+    return res.affectedRows;
   }
 
   /** Which of these ids are in the item master. */

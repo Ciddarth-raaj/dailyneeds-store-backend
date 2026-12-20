@@ -136,7 +136,49 @@ function searchTerms(q) {
     .slice(0, 8);
 }
 
+
+/** RetailPilot's purchase-return attribute (masterhub derived.article_store_attributes). */
+const RETURN_ATTRIBUTE = "purchase_return_allowed";
+const RETURN_FLAG_QUERY = `
+SELECT a.article_id, a.store_id, a.attr_value
+FROM derived.article_store_attributes a
+WHERE a.attr_id = '${RETURN_ATTRIBUTE}'
+ORDER BY a.article_id, a.store_id`;
+
+const TRUE_WORDS = new Set(["true", "t", "1", "yes", "y"]);
+const FALSE_WORDS = new Set(["false", "f", "0", "no", "n"]);
+
+/**
+ * One purchase-return flag per item. RetailPilot resolves the attribute per
+ * store; when an item's stores disagree it is taken as no return (the safe
+ * side for staff), and counted in `mixed`. Values that are not a yes / no
+ * are skipped.
+ */
+function returnFlagRows(raw) {
+  const byItem = new Map();
+  const stores = new Map();
+  let skipped = 0;
+  (raw || []).forEach((r) => {
+    const id = Number(r && r.article_id);
+    const v = String(r && r.attr_value != null ? r.attr_value : "").trim().toLowerCase();
+    if (!Number.isInteger(id) || id <= 0) return skipped++;
+    let allowed;
+    if (TRUE_WORDS.has(v)) allowed = true;
+    else if (FALSE_WORDS.has(v)) allowed = false;
+    else return skipped++;
+    if (!stores.has(id)) stores.set(id, new Set());
+    stores.get(id).add(allowed);
+    byItem.set(id, byItem.has(id) ? byItem.get(id) && allowed : allowed);
+  });
+  const rows = [...byItem].map(([product_id, return_allowed]) => ({ product_id, return_allowed }));
+  const mixed = [...stores.values()].filter((s) => s.size > 1).length;
+  return { rows, mixed, skipped };
+}
+
 module.exports = {
+  RETURN_ATTRIBUTE,
+  RETURN_FLAG_QUERY,
+  returnFlagRows,
   STATUSES,
   PRECISIONS,
   CAPTURE_MODES,

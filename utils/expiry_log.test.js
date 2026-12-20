@@ -322,3 +322,63 @@ describe("match source", () => {
     assert.equal(r.entry.scanned_barcode, "1234567890128");
   });
 });
+
+describe("purchase return flags", () => {
+  const buildReturnSync = require("../usecase/expiry_return_sync");
+  it("one flag per item; stores that disagree mean no return; junk skipped", () => {
+    const r = E.returnFlagRows([
+      { article_id: "10", store_id: "a", attr_value: "true" },
+      { article_id: "10", store_id: "b", attr_value: "false" },
+      { article_id: "11", store_id: "a", attr_value: "TRUE" },
+      { article_id: "12", store_id: "a", attr_value: "false" },
+      { article_id: "13", store_id: "a", attr_value: "maybe" },
+      { article_id: "x", store_id: "a", attr_value: "true" },
+    ]);
+    assert.deepEqual(r.rows, [
+      { product_id: 10, return_allowed: false },
+      { product_id: 11, return_allowed: true },
+      { product_id: 12, return_allowed: false },
+    ]);
+    assert.equal(r.mixed, 1);
+    assert.equal(r.skipped, 2);
+  });
+  it("reads purchase_return_allowed only", () => {
+    assert.match(E.RETURN_FLAG_QUERY, /FROM derived\.article_store_attributes a\s+WHERE a\.attr_id = 'purchase_return_allowed'/);
+  });
+  const client = (rows, err) => ({
+    isConfigured: () => true,
+    queryAll: async () => {
+      if (err) throw err;
+      return rows;
+    },
+  });
+  const repo = (known) => {
+    const r = { written: null, knownProductIds: async (ids) => new Set(ids.filter((i) => known.includes(i))) };
+    r.upsertReturnFlags = async (rows) => (r.written = rows);
+    r.deleteReturnFlagsBefore = async () => 3;
+    return r;
+  };
+  it("writes the items in the master and counts the no-return ones", async () => {
+    const rp = repo([10, 11]);
+    const out = await buildReturnSync(
+      client([
+        { article_id: 10, attr_value: "false" },
+        { article_id: 11, attr_value: "true" },
+        { article_id: 99, attr_value: "true" },
+      ]),
+      rp
+    ).run();
+    assert.equal(out.code, 200);
+    assert.equal(out.no_return, 1);
+    assert.equal(out.removed, 3);
+    assert.deepEqual(rp.written.map((w) => w.product_id), [10, 11]);
+  });
+  it("keeps the old copy on an empty answer, a refusal, or ids that are not item codes", async () => {
+    assert.equal((await buildReturnSync(client([]), repo([])).run()).code, 400);
+    const refused = Object.assign(new Error("no"), { spectraError: "whitelist_violation" });
+    assert.equal((await buildReturnSync(client(null, refused), repo([])).run()).code, 400);
+    const rp = repo([]);
+    assert.equal((await buildReturnSync(client([{ article_id: 5, attr_value: "true" }]), rp).run()).code, 422);
+    assert.equal(rp.written, null);
+  });
+});

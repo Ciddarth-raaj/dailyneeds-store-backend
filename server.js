@@ -1673,6 +1673,15 @@ class Server {
       this.expiryLogRepo,
       require("./config/expiry_log").barcodeSource
     );
+    // Purchase return allowed per item: masterhub's article attribute.
+    this.expiryReturnSync = require("./usecase/expiry_return_sync")(
+      require("./services/retailpilot_spectra")({
+        ...require("./config/retailpilot"),
+        baseUrl: require("./config/retailpilot").masterhubBaseUrl,
+        product: require("./config/retailpilot").masterhubProduct,
+      }),
+      this.expiryLogRepo
+    );
     const retailPilotSuppliersRepo = require("./repository/retailpilot_suppliers")(this.mysql.connection);
     this.retailPilotSupplierSyncUsecase = require("./usecase/retailpilot_supplier_sync")(
       require("./services/retailpilot_spectra")({
@@ -2342,6 +2351,7 @@ class Server {
         article_store_master: () => Boolean(this.articleStoreMasterUsecase.running),
         suppliers: () => Boolean(this.retailPilotSupplierSyncUsecase.running),
         barcodes: () => Boolean(this.expiryBarcodeSync.running),
+        return_flags: () => Boolean(this.expiryReturnSync.running),
       },
       startStockSync: (employeeId) => this.retailPilotStockSyncUsecase.startManual(employeeId),
       startGrnSync: (employeeId) => {
@@ -2406,6 +2416,23 @@ class Server {
           : run;
         logged().catch(() => {});
         return { started: true, msg: "Barcode sync started" };
+      },
+      // Purchase return flags for Expiry Capture; logged like the 6:45 run.
+      startReturnSync: (employeeId) => {
+        if (this.expiryReturnSync.running) return { started: false, msg: "The return flag sync is already running" };
+        const run = async () => {
+          const r = await this.expiryReturnSync.run();
+          if (r.code !== 200) throw new Error(r.msg);
+          return r;
+        };
+        const logged = this.apiSyncLogger
+          ? this.apiSyncLogger.wrapCron("expiry_return_sync", "/retailpilot/return-flag-sync-run", run, {
+              source: "manual",
+              employee_id: employeeId,
+            })
+          : run;
+        logged().catch(() => {});
+        return { started: true, msg: "Return flag sync started" };
       },
       permissions: this.permissions,
     });
@@ -2768,6 +2795,23 @@ class Server {
         this.apiSyncLogger
           ? this.apiSyncLogger.wrapCron("expiry_barcode_sync", "/retailpilot/barcode-sync-run", runBarcodeSync)
           : runBarcodeSync,
+        { preventOverlap: true }
+      );
+    }
+
+    // Expiry log: RetailPilot's purchase_return_allowed per item at 6:45.
+    {
+      const runReturnSync = async () => {
+        const r = await this.expiryReturnSync.run();
+        if (r.code !== 200) throw new Error(r.msg);
+        return r;
+      };
+      this.cronService.register(
+        "expiry_return_sync",
+        "45 6 * * *",
+        this.apiSyncLogger
+          ? this.apiSyncLogger.wrapCron("expiry_return_sync", "/retailpilot/return-flag-sync-run", runReturnSync)
+          : runReturnSync,
         { preventOverlap: true }
       );
     }

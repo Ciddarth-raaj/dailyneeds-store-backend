@@ -49,6 +49,7 @@ const listSchema = Joi.object({
   precision: Joi.string().valid(E.PRECISIONS).allow(""),
   supplier: Joi.string().trim().max(40).allow(""),
   not_in_master: Joi.string().valid("1", "true", "0", "false", "").allow(""),
+  return_flag: Joi.string().valid("yes", "no", "").allow(""),
   q: Joi.string().trim().max(100).allow(""),
 });
 
@@ -158,6 +159,7 @@ class ExpiryLogRoutes {
           precision: f.precision || null,
           supplier: f.supplier || null,
           notInMaster: f.not_in_master === "1" || f.not_in_master === "true",
+          returnFlag: f.return_flag || null,
           q: f.q || null,
         });
       })
