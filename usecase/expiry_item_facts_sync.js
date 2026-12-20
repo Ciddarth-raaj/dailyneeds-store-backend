@@ -2,14 +2,15 @@ const logger = require("../utils/logger");
 const E = require("../utils/expiry_log");
 
 /**
- * Daily copy of RetailPilot's purchase_return_allowed article attribute
- * (masterhub derived.article_store_attributes) into item_return_flag, one
- * row per item, for the "no return" stamp on Expiry Capture and the Expiry
- * Log. Read from RetailPilot, written only to item_return_flag.
+ * Daily copy of two RetailPilot article attributes (masterhub
+ * derived.article_store_attributes) into item_retailpilot_facts, one row
+ * per item: purchase_return_allowed (the "no return" stamp) and
+ * total_shelf_life_in_days, for Expiry Capture and the Expiry Log. Read from
+ * RetailPilot, written only to item_retailpilot_facts.
  */
 const MIN_MATCH = 0.5;
 
-class ExpiryReturnSync {
+class ExpiryItemFactsSync {
   constructor(client, repo) {
     this.client = client;
     this.repo = repo;
@@ -17,7 +18,7 @@ class ExpiryReturnSync {
   }
 
   run(options = {}) {
-    if (this.running) return Promise.resolve({ code: 409, msg: "A return flag sync is already running" });
+    if (this.running) return Promise.resolve({ code: 409, msg: "The purchase return / shelf life sync is already running" });
     this.running = this._run(options).finally(() => {
       this.running = null;
     });
@@ -29,16 +30,16 @@ class ExpiryReturnSync {
     try {
       let raw;
       try {
-        raw = await this.client.queryAll(E.RETURN_FLAG_QUERY, 5000);
+        raw = await this.client.queryAll(E.ITEM_FACTS_QUERY, 5000);
       } catch (err) {
         if (err && err.spectraError === "whitelist_violation") {
           return { code: 400, msg: "RetailPilot does not let our key read derived.article_store_attributes. Ask RetailPilot to allow it for the DNDS SPECTRA key." };
         }
         throw err;
       }
-      const { rows, mixed, skipped } = E.returnFlagRows(raw);
+      const { rows, mixed, skipped } = E.itemFactRows(raw);
       // Nothing back is a problem upstream: keep yesterday's flags.
-      if (!rows.length) return { code: 400, msg: "RetailPilot returned no purchase return values; the local copy was kept." };
+      if (!rows.length) return { code: 400, msg: "RetailPilot returned no purchase return or shelf life values; the local copy was kept." };
       const known = await this.repo.knownProductIds(rows.map((r) => r.product_id));
       const inMaster = rows.filter((r) => known.has(r.product_id));
       const check = {
@@ -46,7 +47,8 @@ class ExpiryReturnSync {
         values_read: (raw || []).length,
         items: rows.length,
         items_in_master: inMaster.length,
-        no_return: inMaster.filter((r) => !r.return_allowed).length,
+        no_return: inMaster.filter((r) => r.return_allowed === false).length,
+        with_shelf_life: inMaster.filter((r) => r.shelf_life_days != null).length,
         stores_disagree: mixed,
         skipped,
       };
@@ -55,14 +57,14 @@ class ExpiryReturnSync {
       }
       if (dryRun) return { code: 200, dryRun: true, ...check };
       const syncedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
-      await this.repo.upsertReturnFlags(inMaster, syncedAt);
-      const removed = await this.repo.deleteReturnFlagsBefore(syncedAt);
+      await this.repo.upsertItemFacts(inMaster, syncedAt);
+      const removed = await this.repo.deleteItemFactsBefore(syncedAt);
       return { code: 200, ...check, removed };
     } catch (err) {
       logger.Log({
         level: logger.LEVEL.ERROR,
-        component: "USECASE.EXPIRY_RETURN_SYNC",
-        code: "USECASE.EXPIRY_RETURN_SYNC.RUN",
+        component: "USECASE.EXPIRY_ITEM_FACTS_SYNC",
+        code: "USECASE.EXPIRY_ITEM_FACTS_SYNC.RUN",
         description: err.toString(),
         category: "",
         ref: {},
@@ -72,4 +74,4 @@ class ExpiryReturnSync {
   }
 }
 
-module.exports = (client, repo) => new ExpiryReturnSync(client, repo);
+module.exports = (client, repo) => new ExpiryItemFactsSync(client, repo);

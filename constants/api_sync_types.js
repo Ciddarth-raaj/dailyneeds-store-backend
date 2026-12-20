@@ -96,12 +96,13 @@ const API_SYNC_TYPES = [
     label: "RetailPilot Barcode Sync",
     match: "/retailpilot/barcode-sync-run",
   },
-  // The 6:45 AM purchase return flag copy (masterhub purchase_return_allowed
-  // -> item_return_flag) and its manual run from the RetailPilot Sync page.
+  // The 6:45 AM copy of masterhub purchase_return_allowed and
+  // total_shelf_life_in_days -> item_retailpilot_facts, and its manual run
+  // from the RetailPilot Sync page.
   {
     type: "expiry_return_sync",
     category: "sync",
-    label: "RetailPilot Purchase Return Sync",
+    label: "RetailPilot Purchase Return & Shelf Life Sync",
     match: "/retailpilot/return-flag-sync-run",
   },
   // The 5:45 AM Article Store Master report build; logged the same way.

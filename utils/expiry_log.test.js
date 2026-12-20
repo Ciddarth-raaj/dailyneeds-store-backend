@@ -323,27 +323,29 @@ describe("match source", () => {
   });
 });
 
-describe("purchase return flags", () => {
-  const buildReturnSync = require("../usecase/expiry_return_sync");
-  it("one flag per item; stores that disagree mean no return; junk skipped", () => {
-    const r = E.returnFlagRows([
-      { article_id: "10", store_id: "a", attr_value: "true" },
-      { article_id: "10", store_id: "b", attr_value: "false" },
-      { article_id: "11", store_id: "a", attr_value: "TRUE" },
-      { article_id: "12", store_id: "a", attr_value: "false" },
-      { article_id: "13", store_id: "a", attr_value: "maybe" },
-      { article_id: "x", store_id: "a", attr_value: "true" },
+describe("RetailPilot item facts: purchase return and shelf life", () => {
+  const buildFactsSync = require("../usecase/expiry_item_facts_sync");
+  const R = (id, attr, v) => ({ article_id: id, store_id: "s", attr_id: attr, attr_value: v });
+  const RET = "purchase_return_allowed";
+  const LIFE = "total_shelf_life_in_days";
+  it("one row per item with both values; disagreeing stores mean no return and the shorter life", () => {
+    const r = E.itemFactRows([
+      R("10", RET, "true"), R("10", RET, "false"), R("10", LIFE, "365"),
+      R("11", RET, "TRUE"), R("11", LIFE, "180"), R("11", LIFE, "90"),
+      R("12", LIFE, "45"),
+      R("13", RET, "maybe"), R("13", LIFE, "-4"),
+      R("x", RET, "true"),
     ]);
     assert.deepEqual(r.rows, [
-      { product_id: 10, return_allowed: false },
-      { product_id: 11, return_allowed: true },
-      { product_id: 12, return_allowed: false },
+      { product_id: 10, return_allowed: false, shelf_life_days: 365 },
+      { product_id: 11, return_allowed: true, shelf_life_days: 90 },
+      { product_id: 12, return_allowed: null, shelf_life_days: 45 },
     ]);
-    assert.equal(r.mixed, 1);
-    assert.equal(r.skipped, 2);
+    assert.equal(r.mixed, 2);
+    assert.equal(r.skipped, 3);
   });
-  it("reads purchase_return_allowed only", () => {
-    assert.match(E.RETURN_FLAG_QUERY, /FROM derived\.article_store_attributes a\s+WHERE a\.attr_id = 'purchase_return_allowed'/);
+  it("reads the two attributes only", () => {
+    assert.match(E.ITEM_FACTS_QUERY, /FROM derived\.article_store_attributes a\s+WHERE a\.attr_id IN \('purchase_return_allowed', 'total_shelf_life_in_days'\)/);
   });
   const client = (rows, err) => ({
     isConfigured: () => true,
@@ -354,31 +356,25 @@ describe("purchase return flags", () => {
   });
   const repo = (known) => {
     const r = { written: null, knownProductIds: async (ids) => new Set(ids.filter((i) => known.includes(i))) };
-    r.upsertReturnFlags = async (rows) => (r.written = rows);
-    r.deleteReturnFlagsBefore = async () => 3;
+    r.upsertItemFacts = async (rows) => (r.written = rows);
+    r.deleteItemFactsBefore = async () => 3;
     return r;
   };
-  it("writes the items in the master and counts the no-return ones", async () => {
+  it("writes the items in the master with their counts", async () => {
     const rp = repo([10, 11]);
-    const out = await buildReturnSync(
-      client([
-        { article_id: 10, attr_value: "false" },
-        { article_id: 11, attr_value: "true" },
-        { article_id: 99, attr_value: "true" },
-      ]),
-      rp
-    ).run();
+    const out = await buildFactsSync(client([R(10, RET, "false"), R(10, LIFE, "365"), R(11, RET, "true"), R(99, RET, "true")]), rp).run();
     assert.equal(out.code, 200);
     assert.equal(out.no_return, 1);
+    assert.equal(out.with_shelf_life, 1);
     assert.equal(out.removed, 3);
     assert.deepEqual(rp.written.map((w) => w.product_id), [10, 11]);
   });
   it("keeps the old copy on an empty answer, a refusal, or ids that are not item codes", async () => {
-    assert.equal((await buildReturnSync(client([]), repo([])).run()).code, 400);
+    assert.equal((await buildFactsSync(client([]), repo([])).run()).code, 400);
     const refused = Object.assign(new Error("no"), { spectraError: "whitelist_violation" });
-    assert.equal((await buildReturnSync(client(null, refused), repo([])).run()).code, 400);
+    assert.equal((await buildFactsSync(client(null, refused), repo([])).run()).code, 400);
     const rp = repo([]);
-    assert.equal((await buildReturnSync(client([{ article_id: 5, attr_value: "true" }]), rp).run()).code, 422);
+    assert.equal((await buildFactsSync(client([R(5, RET, "true")]), rp).run()).code, 422);
     assert.equal(rp.written, null);
   });
 });

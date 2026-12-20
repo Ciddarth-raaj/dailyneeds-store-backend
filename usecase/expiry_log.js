@@ -32,7 +32,7 @@ class ExpiryLogUsecase {
         ...i,
         mrp: mrp.has(i.product_id) ? mrp.get(i.product_id) : null,
         return_allowed: f.return_allowed == null ? null : f.return_allowed,
-        shelf_life: f.shelf_life || null,
+        shelf_life_days: f.shelf_life_days == null ? null : f.shelf_life_days,
       };
     });
   }

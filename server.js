@@ -1673,8 +1673,9 @@ class Server {
       this.expiryLogRepo,
       require("./config/expiry_log").barcodeSource
     );
-    // Purchase return allowed per item: masterhub's article attribute.
-    this.expiryReturnSync = require("./usecase/expiry_return_sync")(
+    // Purchase return allowed and total shelf life per item: masterhub's
+    // article attributes.
+    this.expiryReturnSync = require("./usecase/expiry_item_facts_sync")(
       require("./services/retailpilot_spectra")({
         ...require("./config/retailpilot"),
         baseUrl: require("./config/retailpilot").masterhubBaseUrl,
@@ -2417,9 +2418,9 @@ class Server {
         logged().catch(() => {});
         return { started: true, msg: "Barcode sync started" };
       },
-      // Purchase return flags for Expiry Capture; logged like the 6:45 run.
+      // Purchase return and shelf life for Expiry Capture; logged like the 6:45 run.
       startReturnSync: (employeeId) => {
-        if (this.expiryReturnSync.running) return { started: false, msg: "The return flag sync is already running" };
+        if (this.expiryReturnSync.running) return { started: false, msg: "The purchase return / shelf life sync is already running" };
         const run = async () => {
           const r = await this.expiryReturnSync.run();
           if (r.code !== 200) throw new Error(r.msg);
@@ -2432,7 +2433,7 @@ class Server {
             })
           : run;
         logged().catch(() => {});
-        return { started: true, msg: "Return flag sync started" };
+        return { started: true, msg: "Purchase return / shelf life sync started" };
       },
       permissions: this.permissions,
     });
@@ -2799,7 +2800,8 @@ class Server {
       );
     }
 
-    // Expiry log: RetailPilot's purchase_return_allowed per item at 6:45.
+    // Expiry log: RetailPilot's purchase_return_allowed and
+    // total_shelf_life_in_days per item at 6:45.
     {
       const runReturnSync = async () => {
         const r = await this.expiryReturnSync.run();

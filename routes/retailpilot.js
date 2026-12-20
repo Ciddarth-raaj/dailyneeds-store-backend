@@ -94,8 +94,8 @@ const SYNCS = [
   {
     key: "return_flags",
     log_type: "expiry_return_sync",
-    label: "Purchase Return",
-    description: "Purchase return allowed (Y/N) per item, for the no-return stamp in Expiry Capture",
+    label: "Purchase Return & Shelf Life",
+    description: "Per item: purchase return allowed (Y/N) and total shelf life in days, for Expiry Capture and the Expiry Log",
     schedule: () => "Daily 6:45 AM",
     crons: () => ["45 6 * * *"],
     permission: "sync_retailpilot_stock",
