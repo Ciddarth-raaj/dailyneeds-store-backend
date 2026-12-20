@@ -11,8 +11,16 @@ const E = require("../utils/expiry_log");
 const MIN_MATCH = 0.5;
 
 class ExpiryBarcodeSync {
-  constructor(masterhub, repo, source) {
-    this.masterhub = masterhub;
+  /**
+   * @param clients RetailPilot SPECTRA clients to read from, in order, as
+   *   [{ name, client }] (or one client). article_eans lives in runway and
+   *   masterhub reads it from there, so runway comes first; a client whose
+   *   key may not read the table (whitelist_violation) is skipped.
+   */
+  constructor(clients, repo, source) {
+    this.clients = (Array.isArray(clients) ? clients : [{ name: "masterhub", client: clients }]).filter(
+      (c) => c && c.client
+    );
     this.repo = repo;
     this.source = source;
     this.running = null;
@@ -34,11 +42,34 @@ class ExpiryBarcodeSync {
         msg: "Barcode source not configured (EXPIRY_BARCODE_TABLE / EXPIRY_BARCODE_ARTICLE_COLUMN / EXPIRY_BARCODE_COLUMN)",
       };
     }
-    if (!this.masterhub.isConfigured()) {
+    const clients = this.clients.filter((c) => c.client.isConfigured());
+    if (!clients.length) {
       return { code: 400, msg: "RetailPilot is not configured" };
     }
     try {
-      const rows = E.barcodeRows(await this.masterhub.queryAll(query, 5000));
+      let raw = null;
+      let readFrom = null;
+      const refused = [];
+      for (const c of clients) {
+        try {
+          raw = await c.client.queryAll(query, 5000);
+          readFrom = c.name;
+          break;
+        } catch (err) {
+          if (err && err.spectraError === "whitelist_violation") {
+            refused.push(c.name);
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!readFrom) {
+        return {
+          code: 400,
+          msg: `RetailPilot does not let our key read ${this.source.table} (refused by ${refused.join(" and ")}). Ask RetailPilot to allow it for the DNDS SPECTRA key.`,
+        };
+      }
+      const rows = E.barcodeRows(raw);
       // An empty answer is a problem upstream, not "every barcode is gone":
       // keep yesterday's copy rather than emptying the lookup.
       if (rows.length === 0) {
@@ -51,6 +82,7 @@ class ExpiryBarcodeSync {
       const known = await this.repo.knownProductIds(ids);
       const check = {
         row_count: rows.length,
+        read_from: readFrom,
         barcodes: rows.length,
         articles: ids.length,
         articles_in_master: known.size,
@@ -84,4 +116,4 @@ class ExpiryBarcodeSync {
   }
 }
 
-module.exports = (masterhub, repo, source) => new ExpiryBarcodeSync(masterhub, repo, source);
+module.exports = (clients, repo, source) => new ExpiryBarcodeSync(clients, repo, source);

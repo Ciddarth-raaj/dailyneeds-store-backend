@@ -116,6 +116,17 @@ describe("barcode sync", () => {
     assert.equal(r.articles_in_master, 1);
     assert.equal(wrote, false);
   });
+  it("reads from the first RetailPilot product whose key may read the table", async () => {
+    const refuse = { isConfigured: () => true, queryAll: async () => { throw Object.assign(new Error("400"), { spectraError: "whitelist_violation" }); } };
+    const ok = { isConfigured: () => true, queryAll: async () => [{ article_id: 100001, barcode: "8901063010314" }] };
+    const repo = { knownProductIds: async (ids) => new Set(ids), upsertBarcodes: async () => {}, deleteBarcodesBefore: async () => 0 };
+    const r = await buildSync([{ name: "runway", client: refuse }, { name: "masterhub", client: ok }], repo, source).run();
+    assert.equal(r.code, 200);
+    assert.equal(r.read_from, "masterhub");
+    const none = await buildSync([{ name: "runway", client: refuse }, { name: "masterhub", client: refuse }], repo, source).run();
+    assert.equal(none.code, 400);
+    assert.match(none.msg, /refused by runway and masterhub/);
+  });
   it("is not configured without a source", async () => {
     const r = await buildSync({ isConfigured: () => true }, {}, {}).run();
     assert.equal(r.code, 400);
