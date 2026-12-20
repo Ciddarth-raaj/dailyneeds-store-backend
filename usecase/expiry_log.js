@@ -72,7 +72,14 @@ class ExpiryLogUsecase {
       const item = await this.repo.getItem(itemCode);
       if (!item) throw fail(400, "Item not in the item master");
       itemName = item.de_display_name || item.de_name || itemName;
-      matchSource = body.capture_mode === "barcode" && body.scanned_barcode ? "barcode" : "staff_pick";
+      // "barcode" only when the scanned code really is this item's; a pick
+      // from search after an unknown barcode is the staff's choice.
+      matchSource = "staff_pick";
+      const code = E.normalizeBarcode(body.scanned_barcode);
+      if (code) {
+        const hits = await this.repo.findItemsByBarcode(E.barcodeVariants(code));
+        if (hits.some((h) => Number(h.product_id) === itemCode)) matchSource = "barcode";
+      }
     } else {
       if (!itemName) throw fail(400, "Enter the item name");
       matchSource = "not_in_master";

@@ -264,3 +264,15 @@ describe("routes: permissions and outlet scoping", () => {
     assert.equal((await call("POST", "/barcode-sync", "buyer", 3)).status, 200);
   });
 });
+
+describe("match source", () => {
+  it("a search pick after an unknown barcode is staff_pick, not barcode", async () => {
+    const r = await buildUsecase(fakeRepo()).save(
+      { capture_mode: "barcode", scanned_barcode: "1234567890128", item_code: 100001, precision: "none", qty: 1 },
+      3,
+      77
+    );
+    assert.equal(r.entry.match_source, "staff_pick");
+    assert.equal(r.entry.scanned_barcode, "1234567890128");
+  });
+});
