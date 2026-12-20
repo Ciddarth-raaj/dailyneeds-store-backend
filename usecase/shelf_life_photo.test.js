@@ -107,6 +107,64 @@ describe("shelf life photo reader", () => {
   });
 });
 
+describe("shelf life photo reader over HTTP (no global fetch, as on the server)", () => {
+  const axios = require("axios");
+  const run = async (responses) => {
+    const saved = { fetch: globalThis.fetch, Headers: globalThis.Headers, post: axios.post, key: process.env.ANTHROPIC_API_KEY };
+    delete globalThis.fetch;
+    delete globalThis.Headers;
+    process.env.ANTHROPIC_API_KEY = "test-key";
+    const sent = [];
+    axios.post = async (url, body, opts) => {
+      sent.push({ url, body, headers: opts.headers });
+      const r = responses.shift();
+      if (r.status !== 200) throw Object.assign(new Error("HTTP " + r.status), { response: { status: r.status, data: { error: { message: r.msg || "x" } } } });
+      return { data: r.data };
+    };
+    try {
+      return { result: await reader.readDatePanel({ image: "QUJD", mediaType: "image/jpeg", today: "2026-12-20" }), sent };
+    } catch (error) {
+      return { error, sent };
+    } finally {
+      globalThis.fetch = saved.fetch;
+      globalThis.Headers = saved.Headers;
+      axios.post = saved.post;
+      if (saved.key === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = saved.key;
+    }
+  };
+  const ok = {
+    status: 200,
+    data: {
+      model: "claude-haiku-5-5", stop_reason: "end_turn", usage: { input_tokens: 1500, output_tokens: 200 },
+      content: [{ type: "text", text: JSON.stringify({ mfg: "2026-10", expiry: "2027-07", best_before_value: 0, best_before_unit: "none", date_text: "MFG 10/26 EXP 07/27", confidence: "high", photo_issue: "" }) }],
+    },
+  };
+
+  it("posts to the Messages API with the key and version headers", async () => {
+    const { result, sent } = await run([ok]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, "https://api.anthropic.com/v1/messages");
+    assert.equal(sent[0].headers["x-api-key"], "test-key");
+    assert.equal(sent[0].headers["anthropic-version"], "2026-10-21");
+    assert.equal(sent[0].body.model, "claude-haiku-5-5");
+    assert.equal(result.reading.expiry, "2027-07");
+  });
+
+  it("retries an overloaded API, then gives up with a clear message", async () => {
+    assert.equal((await run([{ status: 529 }, ok])).result.reading.mfg, "2026-10");
+    const busy = await run([{ status: 529 }, { status: 529 }, { status: 529 }]);
+    assert.equal(busy.error.status, 503);
+    assert.equal(busy.sent.length, 3);
+  });
+
+  it("a bad request is not retried and comes back as 502", async () => {
+    const bad = await run([{ status: 400, msg: "model not found" }]);
+    assert.equal(bad.error.status, 502);
+    assert.equal(bad.sent.length, 1);
+  });
+});
+
 describe("shelf life usecase with photo", () => {
   const stubReader = (raw) => ({
     isConfigured: () => true,

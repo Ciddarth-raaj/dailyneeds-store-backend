@@ -1,4 +1,4 @@
-const Anthropic = require("@anthropic-ai/sdk");
+const axios = require("axios");
 
 /**
  * Shelf Life Capture: read the date panel of a pack from one photo.
@@ -47,18 +47,57 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const UNITS = ["days", "months", "years"];
 
-let cachedClient = null;
-
 function isConfigured() {
   return Boolean(process.env.ANTHROPIC_API_KEY);
 }
+
+/**
+ * The Messages API over plain HTTPS (axios). The server's Node has no global
+ * fetch / Headers, which @anthropic-ai/sdk needs, so the SDK is not used here.
+ * Same shape as the SDK's client.messages.create, so tests pass a fake.
+ */
+const API_URL = "https://api.anthropic.com/v1/messages";
+const API_VERSION = "2026-10-21";
+const RETRYABLE = [429, 500, 502, 503, 504, 529];
+
+function apiError(status, message) {
+  return Object.assign(new Error(message), { apiStatus: status });
+}
+
+const httpClient = {
+  messages: {
+    async create(body) {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const res = await axios.post(API_URL, body, {
+            headers: {
+              "x-api-key": process.env.ANTHROPIC_API_KEY,
+              "anthropic-version": API_VERSION,
+              "content-type": "application/json",
+            },
+            timeout: 60000,
+            maxBodyLength: 20 * 1024 * 1024,
+          });
+          return res.data;
+        } catch (err) {
+          const status = err.response ? err.response.status : 0;
+          const detail = err.response && err.response.data && err.response.data.error ? err.response.data.error.message : err.message;
+          if (attempt < 3 && (status === 0 || RETRYABLE.includes(status))) {
+            await new Promise((r) => setTimeout(r, 1000 * attempt));
+            continue;
+          }
+          throw apiError(status, detail);
+        }
+      }
+    },
+  },
+};
 
 function getClient() {
   if (!isConfigured()) {
     throw Object.assign(new Error("Photo reading is not set up on the server (ANTHROPIC_API_KEY is missing)"), { status: 503 });
   }
-  if (!cachedClient) cachedClient = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  return cachedClient;
+  return httpClient;
 }
 
 /** "YYYY-MM-DD" or "YYYY-MM" if it is a real date, else "". */
@@ -141,15 +180,20 @@ async function readDatePanel({ image, mediaType, today }, client = getClient()) 
       ],
     });
   } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) {
+    if (err.apiStatus === undefined) throw err;
+    const logger = require("../utils/logger");
+    logger.Log({
+      level: logger.LEVEL.ERROR,
+      component: "SERVICE.SHELF_LIFE_PHOTO",
+      code: "SERVICE.SHELF_LIFE_PHOTO.API",
+      description: `Claude API ${err.apiStatus || "network"}: ${err.message}`,
+      category: "",
+      ref: {},
+    });
+    if (err.apiStatus === 429 || err.apiStatus === 529) {
       throw Object.assign(new Error("Photo reading is busy - try again in a minute"), { status: 503 });
     }
-    if (err instanceof Anthropic.APIError) {
-      throw Object.assign(new Error(`Photo reading failed (${err.status || "network"}) - type the dates instead`), {
-        status: 502,
-      });
-    }
-    throw err;
+    throw Object.assign(new Error(`Photo reading failed (${err.apiStatus || "network"}) - type the dates instead`), { status: 502 });
   }
   const latency = Date.now() - started;
   const base = { model: response.model || MODEL, usage: response.usage || {}, cost_usd: costUsd(response.usage), latency_ms: latency };
