@@ -24,8 +24,13 @@ const SCHEMA = {
     date_text: { type: "string" },
     confidence: { type: "string", enum: ["high", "medium", "low"] },
     photo_issue: { type: "string" },
+    net_quantity_value: { type: "number" },
+    net_quantity_unit: { type: "string", enum: ["g", "kg", "ml", "l", "none"] },
   },
-  required: ["mfg", "expiry", "best_before_value", "best_before_unit", "date_text", "confidence", "photo_issue"],
+  required: [
+    "mfg", "expiry", "best_before_value", "best_before_unit", "date_text", "confidence", "photo_issue",
+    "net_quantity_value", "net_quantity_unit",
+  ],
   additionalProperties: false,
 };
 
@@ -41,6 +46,7 @@ Report only what is printed. Never guess: leave a field empty ("", or 0 and "non
 - date_text: the date lines exactly as printed, e.g. "PKD 12/03/26  BEST BEFORE 9 MONTHS FROM PACKAGING".
 - confidence: high when every digit you report is sharp; medium when one digit or the year is hard to read; low when the dates are blurred, cut off, covered by glare or a sticker, or you are unsure which date is which.
 - photo_issue: empty if the date panel is readable; otherwise a short instruction for staff to retake, e.g. "Dates are blurred - hold the phone closer and steady".
+- net_quantity_value + net_quantity_unit: the net weight / net quantity of the pack if it is printed anywhere in the photo ("Net Wt. 52 g" -> 52, g; "NET QTY 1 kg" -> 1, kg; "500 ml" -> 500, ml; "1 L" -> 1, l). 0 and "none" when not visible. Ignore "per 100 g" nutrition figures and serving sizes.
 - Ignore batch numbers, MRP and other text.`;
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -125,7 +131,17 @@ function cleanReading(raw = {}) {
     date_text: String(raw.date_text || "").trim().slice(0, 500),
     confidence: ["high", "medium", "low"].includes(raw.confidence) ? raw.confidence : "low",
     photo_issue: String(raw.photo_issue || "").trim().slice(0, 300),
+    net_qty: netQty(raw.net_quantity_value, raw.net_quantity_unit),
   };
+}
+
+/** Net quantity in grams (g, kg) or millilitres (ml, l), or null. */
+function netQty(value, unit) {
+  const v = Number(value);
+  const per = { g: ["g", 1], kg: ["g", 1000], ml: ["ml", 1], l: ["ml", 1000] }[unit];
+  if (!per || !Number.isFinite(v) || v <= 0) return null;
+  const n = Math.round(v * per[1] * 100) / 100;
+  return n > 0 && n <= 1000000 ? { value: n, unit: per[0] } : null;
 }
 
 /**
@@ -214,4 +230,4 @@ async function readDatePanel({ image, mediaType, today }, client = getClient()) 
   return { ...base, reading: cleanReading(raw) };
 }
 
-module.exports = { MODEL, RATES, SCHEMA, isConfigured, readDatePanel, cleanDate, cleanReading, toForm, costUsd };
+module.exports = { netQty, MODEL, RATES, SCHEMA, isConfigured, readDatePanel, cleanDate, cleanReading, toForm, costUsd };

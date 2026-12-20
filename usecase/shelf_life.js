@@ -78,6 +78,7 @@ class ShelfLifeUsecase {
     return {
       ai_call_id: aiCallId,
       form,
+      net_qty: r.reading.net_qty || null,
       confidence: r.reading.confidence,
       date_text: r.reading.date_text,
       photo_issue: r.reading.photo_issue || (form ? "" : "No shelf life found in the photo - retake it or type it"),
@@ -139,6 +140,9 @@ class ShelfLifeUsecase {
       item_name: itemName.slice(0, 200),
       capture_mode: body.capture_mode === "barcode" ? "barcode" : "manual",
       scanned_barcode: body.scanned_barcode ? E.normalizeBarcode(body.scanned_barcode) || null : null,
+      // Net weight (g) or volume (ml) where the pack shows it; optional.
+      net_qty: body.net_qty > 0 && body.net_qty_unit ? Number(body.net_qty) : null,
+      net_qty_unit: body.net_qty > 0 && body.net_qty_unit ? body.net_qty_unit : null,
       source: life.source,
       shelf_life_value: life.value,
       shelf_life_unit: life.unit,

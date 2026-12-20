@@ -34,6 +34,9 @@ const saveSchema = Joi.object({
   existing_id: Joi.number().integer().allow(null),
   // Set when the form was filled from a photo (POST /read-photo).
   ai_call_id: Joi.number().integer().min(1).allow(null),
+  // Net weight in grams or volume in ml, where the pack shows it.
+  net_qty: Joi.number().positive().max(1000000).allow(null),
+  net_qty_unit: Joi.string().valid(["g", "ml"]).allow(null),
 });
 
 // One photo of the date panel, resized on the phone; base64 without "data:".

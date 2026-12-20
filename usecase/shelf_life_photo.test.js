@@ -100,6 +100,18 @@ describe("shelf life photo reader", () => {
     assert.ok(Math.abs(r.cost_usd - (1600 * 0.1 + 300 * 0.5) / 1e6) < 1e-12);
   });
 
+  it("net quantity: kg -> g, L -> ml; per-100g style junk and none -> null", () => {
+    assert.deepEqual(reader.netQty(52, "g"), { value: 52, unit: "g" });
+    assert.deepEqual(reader.netQty(1, "kg"), { value: 1000, unit: "g" });
+    assert.deepEqual(reader.netQty(1.5, "l"), { value: 1500, unit: "ml" });
+    assert.deepEqual(reader.netQty(200, "ml"), { value: 200, unit: "ml" });
+    assert.equal(reader.netQty(0, "g"), null);
+    assert.equal(reader.netQty(52, "none"), null);
+    assert.deepEqual(reading({ net_quantity_value: 0.5, net_quantity_unit: "kg" }).net_qty, { value: 500, unit: "g" });
+    assert.equal(reading({}).net_qty, null);
+    assert.ok(reader.SCHEMA.required.includes("net_quantity_value"));
+  });
+
   it("a refusal comes back as a retake message, not an error", async () => {
     const r = await reader.readDatePanel({ image: "QUJD", mediaType: "image/jpeg", today: "2026-12-20" }, fakeClient({}, "refusal"));
     assert.match(r.reading.photo_issue, /retake/);
@@ -204,6 +216,19 @@ describe("shelf life usecase with photo", () => {
     const b = await U.save({ item_code: 2, capture_mode: "barcode", source: "best_before", value: 6, unit: "months" }, 3, 7);
     assert.equal(b.entry.date_source, "typed");
     assert.equal(b.entry.ai_call_id, null);
+  });
+
+  it("returns the net quantity read, and saves it when sent", async () => {
+    const repo = fakeRepo();
+    const U = buildUsecase(repo, items, stubReader({ best_before_value: 4, best_before_unit: "months", confidence: "high", net_quantity_value: 52, net_quantity_unit: "g" }));
+    const out = await U.readPhoto({ image: "QUJD" }, 3, 7);
+    assert.deepEqual(out.net_qty, { value: 52, unit: "g" });
+    const a = await U.save({ item_code: 5, capture_mode: "barcode", ...out.form, net_qty: 52, net_qty_unit: "g", ai_call_id: out.ai_call_id }, 3, 7);
+    assert.equal(a.entry.net_qty, 52);
+    assert.equal(a.entry.net_qty_unit, "g");
+    assert.equal(a.entry.date_source, "ai_accepted");
+    const b = await U.save({ item_code: 6, capture_mode: "barcode", source: "best_before", value: 4, unit: "months" }, 3, 7);
+    assert.equal(b.entry.net_qty, null);
   });
 
   it("no shelf life in the photo: form null with a retake hint", async () => {
