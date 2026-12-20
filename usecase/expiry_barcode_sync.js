@@ -7,6 +7,9 @@ const E = require("../utils/expiry_log");
  * when RetailPilot is slow or down. Read from RetailPilot, written only to
  * expiry_barcode: never to the item master or the RetailPilot sync tables.
  */
+/** Share of barcode articles that must be in the item master to write. */
+const MIN_MATCH = 0.5;
+
 class ExpiryBarcodeSync {
   constructor(masterhub, repo, source) {
     this.masterhub = masterhub;
@@ -41,13 +44,32 @@ class ExpiryBarcodeSync {
       if (rows.length === 0) {
         return { code: 400, msg: "RetailPilot returned no barcodes; the local copy was kept." };
       }
-      if (dryRun) return { code: 200, dryRun: true, barcodes: rows.length };
+      // The barcodes' article ids must be the item master's product ids
+      // (RetailPilot article slugs). If most are not, the id is something
+      // else: write nothing rather than a table of wrong matches.
+      const ids = [...new Set(rows.map((r) => r.product_id))];
+      const known = await this.repo.knownProductIds(ids);
+      const check = {
+        row_count: rows.length,
+        barcodes: rows.length,
+        articles: ids.length,
+        articles_in_master: known.size,
+        not_in_master_sample: ids.filter((id) => !known.has(id)).slice(0, 10),
+      };
+      if (known.size < ids.length * MIN_MATCH) {
+        return {
+          code: 422,
+          msg: `Only ${known.size} of ${ids.length} barcode articles are in the item master: the article id does not look like the item code. Nothing was written.`,
+          ...check,
+        };
+      }
+      if (dryRun) return { code: 200, dryRun: true, ...check };
       // Whole seconds: synced_at is a DATETIME, and a stored value rounded
       // down from .3s would otherwise look older than this run and be deleted.
       const syncedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
       await this.repo.upsertBarcodes(rows, syncedAt);
       const removed = await this.repo.deleteBarcodesBefore(syncedAt);
-      return { code: 200, barcodes: rows.length, removed };
+      return { code: 200, ...check, removed };
     } catch (err) {
       logger.Log({
         level: logger.LEVEL.ERROR,

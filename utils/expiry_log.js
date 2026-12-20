@@ -97,14 +97,15 @@ const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
  * from config (not a request), and are still checked to be bare
  * identifiers so a typo cannot become arbitrary SQL.
  */
-function buildBarcodeQuery({ table, articleColumn, barcodeColumn }) {
+function buildBarcodeQuery({ table, articleColumn, barcodeColumn, enabledColumn }) {
   if (!TABLE_RE.test(table || "") || !IDENT_RE.test(articleColumn || "") || !IDENT_RE.test(barcodeColumn || "")) {
     return null;
   }
+  if (enabledColumn && !IDENT_RE.test(enabledColumn)) return null;
   return `
 SELECT b.${articleColumn} AS article_id, b.${barcodeColumn} AS barcode
 FROM ${table} b
-WHERE b.${barcodeColumn} IS NOT NULL
+WHERE b.${barcodeColumn} IS NOT NULL${enabledColumn ? ` AND b.${enabledColumn} = true` : ""}
 ORDER BY b.${articleColumn}, b.${barcodeColumn}
 `;
 }

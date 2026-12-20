@@ -88,6 +88,14 @@ const API_SYNC_TYPES = [
     label: "RetailPilot Supplier Sync",
     match: "/retailpilot/supplier-sync-run",
   },
+  // The 6:40 AM barcode copy (masterhub article_eans -> expiry_barcode) and
+  // its manual run from the RetailPilot Sync page; logged the same way.
+  {
+    type: "expiry_barcode_sync",
+    category: "sync",
+    label: "RetailPilot Barcode Sync",
+    match: "/retailpilot/barcode-sync-run",
+  },
   // The 5:45 AM Article Store Master report build; logged the same way.
   {
     type: "article_store_master_report",

@@ -305,6 +305,21 @@ class ExpiryLogRepository {
     }
   }
 
+  /** Which of these ids are in the item master. */
+  async knownProductIds(ids) {
+    const known = new Set();
+    for (let i = 0; i < ids.length; i += 5000) {
+      const part = ids.slice(i, i + 5000);
+      const rows = await this._query(
+        `SELECT product_id FROM product_table WHERE product_id IN (${marks(part.length)})`,
+        part,
+        "KNOWN_PRODUCTS"
+      );
+      rows.forEach((r) => known.add(Number(r.product_id)));
+    }
+    return known;
+  }
+
   async deleteBarcodesBefore(syncedAt) {
     const res = await this._query(`DELETE FROM expiry_barcode WHERE synced_at < ?`, [syncedAt], "DELETE_BARCODES");
     return res.affectedRows;

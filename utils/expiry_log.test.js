@@ -46,6 +46,13 @@ describe("barcodes", () => {
     assert.deepEqual(E.barcodeVariants("0012345678905"), ["0012345678905", "012345678905"]);
     assert.deepEqual(E.barcodeVariants("8901063010314"), ["8901063010314"]);
   });
+  it("the default source is article_eans, enabled codes only", () => {
+    const q = E.buildBarcodeQuery({ table: "public.article_eans", articleColumn: "article_id", barcodeColumn: "ean", enabledColumn: "enabled" });
+    assert.match(q, /SELECT b\.article_id AS article_id, b\.ean AS barcode/);
+    assert.match(q, /FROM public\.article_eans b/);
+    assert.match(q, /AND b\.enabled = true/);
+    assert.equal(E.buildBarcodeQuery({ table: "t", articleColumn: "a", barcodeColumn: "b", enabledColumn: "x y" }), null);
+  });
   it("the masterhub query takes only bare identifiers", () => {
     assert.match(E.buildBarcodeQuery({ table: "public.article_barcodes", articleColumn: "article_slug", barcodeColumn: "barcode" }), /FROM public\.article_barcodes b/);
     assert.equal(E.buildBarcodeQuery({ table: "x; drop", articleColumn: "a", barcodeColumn: "b" }), null);
@@ -72,21 +79,42 @@ describe("barcode sync", () => {
   const source = { table: "public.t", articleColumn: "a", barcodeColumn: "b" };
   it("keeps the old copy when RetailPilot returns nothing", async () => {
     let wrote = false;
-    const repo = { upsertBarcodes: async () => (wrote = true), deleteBarcodesBefore: async () => 0 };
+    const repo = { upsertBarcodes: async () => (wrote = true), deleteBarcodesBefore: async () => 0, knownProductIds: async (ids) => new Set(ids) };
     const r = await buildSync({ isConfigured: () => true, queryAll: async () => [] }, repo, source).run();
     assert.equal(r.code, 400);
     assert.equal(wrote, false);
   });
-  it("writes then removes what RetailPilot no longer has", async () => {
+  it("an article with several barcodes keeps them all; then removes what RetailPilot no longer has", async () => {
     const calls = [];
     const repo = {
+      knownProductIds: async (ids) => new Set(ids),
       upsertBarcodes: async (rows) => calls.push(["up", rows.length]),
       deleteBarcodesBefore: async () => (calls.push(["del"]), 3),
     };
-    const mh = { isConfigured: () => true, queryAll: async () => [{ article_id: 100001, barcode: "8901063010314" }] };
+    const mh = {
+      isConfigured: () => true,
+      queryAll: async () => [
+        { article_id: 100001, barcode: "8901063010314" },
+        { article_id: 100001, barcode: "E26354001" },
+        { article_id: 100001, barcode: "100001" },
+      ],
+    };
     const r = await buildSync(mh, repo, source).run();
-    assert.deepEqual(r, { code: 200, barcodes: 1, removed: 3 });
-    assert.deepEqual(calls, [["up", 1], ["del"]]);
+    assert.equal(r.code, 200);
+    assert.equal(r.barcodes, 3);
+    assert.equal(r.row_count, 3);
+    assert.equal(r.articles, 1);
+    assert.equal(r.removed, 3);
+    assert.deepEqual(calls, [["up", 3], ["del"]]);
+  });
+  it("writes nothing when the article ids are not item codes", async () => {
+    let wrote = false;
+    const repo = { knownProductIds: async () => new Set([1]), upsertBarcodes: async () => (wrote = true), deleteBarcodesBefore: async () => 0 };
+    const rows = [1, 2, 3, 4].map((id) => ({ article_id: id, barcode: `890106301031${id}` }));
+    const r = await buildSync({ isConfigured: () => true, queryAll: async () => rows }, repo, source).run();
+    assert.equal(r.code, 422);
+    assert.equal(r.articles_in_master, 1);
+    assert.equal(wrote, false);
   });
   it("is not configured without a source", async () => {
     const r = await buildSync({ isConfigured: () => true }, {}, {}).run();

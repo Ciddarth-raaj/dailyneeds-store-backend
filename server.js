@@ -2329,7 +2329,7 @@ class Server {
     );
     const retailPilotRouter = require("./routes/retailpilot")({
       apiSyncLogRepo: this.apiSyncLogRepo,
-      config: require("./config/retailpilot"),
+      config: { ...require("./config/retailpilot"), barcodeSyncEnabled: require("./config/expiry_log").barcodeSyncEnabled },
       isRunning: {
         stock: () => this.retailPilotStockSyncUsecase.running,
         products: () => this.retailPilotArticleSyncUsecase.running,
@@ -2338,6 +2338,7 @@ class Server {
         grn: () => this.retailPilotGrnSyncUsecase.running,
         article_store_master: () => Boolean(this.articleStoreMasterUsecase.running),
         suppliers: () => Boolean(this.retailPilotSupplierSyncUsecase.running),
+        barcodes: () => Boolean(this.expiryBarcodeSync.running),
       },
       startStockSync: (employeeId) => this.retailPilotStockSyncUsecase.startManual(employeeId),
       startGrnSync: (employeeId) => {
@@ -2385,6 +2386,23 @@ class Server {
           : run;
         logged().catch(() => {});
         return { started: true, msg: "Distributor sync started" };
+      },
+      // Article barcodes for Expiry Capture; logged like the 6:40 run.
+      startBarcodeSync: (employeeId) => {
+        if (this.expiryBarcodeSync.running) return { started: false, msg: "The barcode sync is already running" };
+        const run = async () => {
+          const r = await this.expiryBarcodeSync.run();
+          if (r.code !== 200) throw new Error(r.msg);
+          return r;
+        };
+        const logged = this.apiSyncLogger
+          ? this.apiSyncLogger.wrapCron("expiry_barcode_sync", "/retailpilot/barcode-sync-run", run, {
+              source: "manual",
+              employee_id: employeeId,
+            })
+          : run;
+        logged().catch(() => {});
+        return { started: true, msg: "Barcode sync started" };
       },
       permissions: this.permissions,
     });
@@ -2741,7 +2759,7 @@ class Server {
         "expiry_barcode_sync",
         "40 6 * * *",
         this.apiSyncLogger
-          ? this.apiSyncLogger.wrapCron("expiry_barcode_sync", "/expiry-log/barcode-sync", runBarcodeSync)
+          ? this.apiSyncLogger.wrapCron("expiry_barcode_sync", "/retailpilot/barcode-sync-run", runBarcodeSync)
           : runBarcodeSync,
         { preventOverlap: true }
       );

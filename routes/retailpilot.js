@@ -82,6 +82,15 @@ const SYNCS = [
     crons: (c) => (c.supplierSyncEnabled ? ["0 10 * * *", "30 12 * * *", "0 16 * * *"] : []),
     permission: "add_product_distributor",
   },
+  {
+    key: "barcodes",
+    log_type: "expiry_barcode_sync",
+    label: "Barcodes",
+    description: "Article barcodes (EANs, several per article) for scanning in Expiry Capture",
+    schedule: (c) => (c.barcodeSyncEnabled ? "Daily 6:40 AM" : "Not scheduled"),
+    crons: (c) => (c.barcodeSyncEnabled ? ["40 6 * * *"] : []),
+    permission: "sync_retailpilot_stock",
+  },
 ];
 
 /** The soonest next run (ISO) of a list of cron expressions, IST; null if none. */
@@ -165,6 +174,7 @@ class RetailPilotRoutes {
     startRoute("/grn-sync", "sync_retailpilot_purchases", (id) => this.deps.startGrnSync(id));
     startRoute("/article-store-master-sync", "view_products", (id) => this.deps.startArticleStoreMaster(id));
     startRoute("/supplier-sync", "add_product_distributor", (id) => this.deps.startSupplierSync(id));
+    startRoute("/barcode-sync", "sync_retailpilot_stock", (id) => this.deps.startBarcodeSync(id));
   }
 
   getRouter() {
