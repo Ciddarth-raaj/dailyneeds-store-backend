@@ -1,6 +1,8 @@
--- Shelf life capture: staff scan a pack and record the shelf life printed
--- on it ("best before 9 months from manufacture"). One current value per
--- item, company-wide. The item master is only read.
+-- Shelf life capture: staff scan a pack and record its shelf life. Packs
+-- print either "best before N days / months" (source best_before) or both
+-- the MFG and expiry dates (source dates: shelf life = expiry - MFG, and
+-- the two dates are kept). One current value per item, company-wide. The
+-- item master is only read.
 
 INSERT INTO `all_permissions` (`permission_key`)
   SELECT 'view_shelf_life' FROM DUAL
@@ -16,9 +18,14 @@ CREATE TABLE `item_shelf_life` (
   `item_name` VARCHAR(200) NOT NULL COMMENT 'snapshot at capture',
   `capture_mode` ENUM('barcode','manual') NOT NULL,
   `scanned_barcode` VARCHAR(32) NULL,
-  `shelf_life_value` INT NOT NULL COMMENT 'as printed',
+  `source` ENUM('best_before','dates') NOT NULL,
+  `shelf_life_value` INT NOT NULL COMMENT 'as printed, or worked out from the dates',
   `shelf_life_unit` ENUM('days','months','years') NOT NULL,
   `shelf_life_days` INT NOT NULL COMMENT 'months = 30 days, years = 365',
+  -- source = dates: what was printed. Month-only labels: MFG the 1st, expiry the last day.
+  `date_precision` ENUM('day','month') NULL,
+  `mfg_date` DATE NULL,
+  `expiry_date` DATE NULL,
   `outlet_id` INT NULL COMMENT 'where it was captured',
   `created_by` INT NULL COMMENT 'new_employee.employee_id',
   `updated_by` INT NULL COMMENT 'new_employee.employee_id',

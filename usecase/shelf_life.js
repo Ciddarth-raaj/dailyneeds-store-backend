@@ -10,6 +10,35 @@ function shelfLifeDays(value, unit) {
   return v * UNITS[unit];
 }
 
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+
+/**
+ * Shelf life from the MFG and expiry printed on the pack.
+ *   precision "day":   both YYYY-MM-DD -> the days between them
+ *   precision "month": both YYYY-MM    -> the months between them
+ * Returns { value, unit, days, mfg_date, expiry_date } or { error }.
+ */
+function shelfLifeFromDates({ precision, mfg, expiry }) {
+  const re = precision === "day" ? DAY_RE : precision === "month" ? MONTH_RE : null;
+  if (!re) return { error: "Choose Date or Month only" };
+  if (!re.test(String(mfg || "")) || !re.test(String(expiry || ""))) {
+    return { error: precision === "day" ? "Enter both dates (YYYY-MM-DD)" : "Enter both months (YYYY-MM)" };
+  }
+  const d = E.resolveDates({ precision, expiry, mfg });
+  if (d.error) return { error: d.error };
+  if (precision === "day") {
+    const days = Math.round((Date.parse(`${expiry}T00:00:00Z`) - Date.parse(`${mfg}T00:00:00Z`)) / 86400000);
+    if (days < 1) return { error: "Expiry must be after MFG" };
+    return { value: days, unit: "days", days, mfg_date: d.mfg_date, expiry_date: d.expiry_date };
+  }
+  const [y1, m1] = mfg.split("-").map(Number);
+  const [y2, m2] = expiry.split("-").map(Number);
+  const months = (y2 - y1) * 12 + (m2 - m1);
+  if (months < 1) return { error: "Expiry month must be after the MFG month" };
+  return { value: months, unit: "months", days: months * UNITS.months, mfg_date: d.mfg_date, expiry_date: d.expiry_date };
+}
+
 /**
  * Shelf life capture. Items are found with the expiry log's barcode lookup
  * and item master search (passed in as `items`).
@@ -35,8 +64,8 @@ class ShelfLifeUsecase {
    * caller has not said to replace it.
    */
   async save(body, outletId, employeeId) {
-    const days = shelfLifeDays(body.value, body.unit);
-    if (days == null) throw fail(400, "Enter the shelf life as a whole number of days, months or years");
+    const life = this.resolve(body);
+    if (life.error) throw fail(400, life.error);
 
     let itemCode = body.item_code != null ? Number(body.item_code) : null;
     let itemName = String(body.item_name || "").trim();
@@ -53,9 +82,13 @@ class ShelfLifeUsecase {
       item_name: itemName.slice(0, 200),
       capture_mode: body.capture_mode === "barcode" ? "barcode" : "manual",
       scanned_barcode: body.scanned_barcode ? E.normalizeBarcode(body.scanned_barcode) || null : null,
-      shelf_life_value: Number(body.value),
-      shelf_life_unit: body.unit,
-      shelf_life_days: days,
+      source: life.source,
+      shelf_life_value: life.value,
+      shelf_life_unit: life.unit,
+      shelf_life_days: life.days,
+      date_precision: life.date_precision,
+      mfg_date: life.mfg_date,
+      expiry_date: life.expiry_date,
       outlet_id: outletId || null,
       created_by: employeeId,
       updated_by: employeeId,
@@ -73,13 +106,37 @@ class ShelfLifeUsecase {
     return { entry: await this.repo.getById(id) };
   }
 
-  /** Correct the value from the list. */
-  async patch(id, { value, unit }, employeeId) {
+  /** body.source "best_before" (value, unit) or "dates" (precision, mfg, expiry). */
+  resolve(body) {
+    if (body.source === "dates") {
+      const r = shelfLifeFromDates(body);
+      if (r.error) return r;
+      return { ...r, source: "dates", date_precision: body.precision };
+    }
+    const days = shelfLifeDays(body.value, body.unit);
+    if (days == null) return { error: "Enter the shelf life as a whole number of days, months or years" };
+    return { source: "best_before", value: Number(body.value), unit: body.unit, days, date_precision: null, mfg_date: null, expiry_date: null };
+  }
+
+  /** Correct the value from the list (same two ways as capture). */
+  async patch(id, body, employeeId) {
     const row = await this.repo.getById(id);
     if (!row) throw fail(404, "Entry not found");
-    const days = shelfLifeDays(value, unit);
-    if (days == null) throw fail(400, "Enter the shelf life as a whole number of days, months or years");
-    await this.repo.update(id, { shelf_life_value: Number(value), shelf_life_unit: unit, shelf_life_days: days }, employeeId);
+    const life = this.resolve(body);
+    if (life.error) throw fail(400, life.error);
+    await this.repo.update(
+      id,
+      {
+        source: life.source,
+        shelf_life_value: life.value,
+        shelf_life_unit: life.unit,
+        shelf_life_days: life.days,
+        date_precision: life.date_precision,
+        mfg_date: life.mfg_date,
+        expiry_date: life.expiry_date,
+      },
+      employeeId
+    );
     return this.repo.getById(id);
   }
 
@@ -94,4 +151,5 @@ class ShelfLifeUsecase {
 
 module.exports = (repo, items) => new ShelfLifeUsecase(repo, items);
 module.exports.shelfLifeDays = shelfLifeDays;
+module.exports.shelfLifeFromDates = shelfLifeFromDates;
 module.exports.UNITS = Object.keys(UNITS);

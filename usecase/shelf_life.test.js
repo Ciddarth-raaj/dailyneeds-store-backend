@@ -9,7 +9,7 @@ const assert = require("node:assert/strict");
 const express = require("express");
 const buildUsecase = require("./shelf_life");
 const buildRoutes = require("../routes/shelf_life");
-const { shelfLifeDays } = buildUsecase;
+const { shelfLifeDays, shelfLifeFromDates } = buildUsecase;
 
 function fakeRepo() {
   const rows = [];
@@ -24,7 +24,7 @@ function fakeRepo() {
     getById: async (id) => rows.find((x) => x.id === id) || null,
     update: async (id, f, by) => {
       const x = rows.find((r) => r.id === id);
-      ["shelf_life_value", "shelf_life_unit", "shelf_life_days"].forEach((k) => (x[k] = f[k]));
+      ["source", "shelf_life_value", "shelf_life_unit", "shelf_life_days", "date_precision", "mfg_date", "expiry_date"].forEach((k) => (x[k] = f[k]));
       x.updated_by = by;
       return 1;
     },
@@ -46,6 +46,32 @@ describe("shelf life", () => {
     assert.equal(shelfLifeDays(0, "days"), null);
     assert.equal(shelfLifeDays(1.5, "months"), null);
     assert.equal(shelfLifeDays(3, "weeks"), null);
+  });
+
+  it("from MFG and expiry dates: days between full dates, months between month-only dates", () => {
+    assert.deepEqual(shelfLifeFromDates({ precision: "day", mfg: "2026-10-01", expiry: "2027-03-30" }), {
+      value: 180, unit: "days", days: 180, mfg_date: "2026-10-01", expiry_date: "2027-03-30",
+    });
+    assert.deepEqual(shelfLifeFromDates({ precision: "month", mfg: "2026-10", expiry: "2027-07" }), {
+      value: 9, unit: "months", days: 270, mfg_date: "2026-10-01", expiry_date: "2027-07-31",
+    });
+    assert.ok(shelfLifeFromDates({ precision: "month", mfg: "2026-10", expiry: "2026-10" }).error);
+    assert.ok(shelfLifeFromDates({ precision: "day", mfg: "2027-01-01", expiry: "2026-12-01" }).error);
+    assert.ok(shelfLifeFromDates({ precision: "day", mfg: "2026-10", expiry: "2027-03-30" }).error);
+    assert.ok(shelfLifeFromDates({ precision: "day", mfg: "2026-02-30", expiry: "2027-03-30" }).error);
+  });
+
+  it("saves the dates source with both dates kept", async () => {
+    const repo = fakeRepo();
+    const r = await buildUsecase(repo, items).save(
+      { item_code: 100001, capture_mode: "barcode", source: "dates", precision: "month", mfg: "2026-10", expiry: "2027-04" },
+      3,
+      55
+    );
+    assert.equal(r.entry.source, "dates");
+    assert.equal(r.entry.shelf_life_value, 6);
+    assert.equal(r.entry.shelf_life_unit, "months");
+    assert.equal(r.entry.expiry_date, "2027-04-30");
   });
 
   it("one value per item: a second capture asks, replace updates the same row", async () => {
@@ -113,6 +139,7 @@ describe("shelf life routes", () => {
     assert.equal(ok.status, 200);
     assert.equal(ok.body.data.entry.outlet_id, 3);
     assert.equal((await call("POST", "/", "staff", { ...body, unit: "weeks" })).status, 400);
+    assert.equal((await call("POST", "/", "staff", { ...body, source: "dates", precision: "day" })).status, 400);
     assert.equal((await call("GET", "/", "viewer")).body.data.length, 1);
     assert.equal((await call("PATCH", "/1", "viewer", { value: 3, unit: "months" })).status, 403);
     assert.equal((await call("PATCH", "/1", "staff", { value: 3, unit: "months" })).body.data.shelf_life_days, 90);

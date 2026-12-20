@@ -6,7 +6,9 @@ const logger = require("../utils/logger");
  */
 const SELECT = `
   s.id, s.item_code, s.item_name, s.capture_mode, s.scanned_barcode,
-  s.shelf_life_value, s.shelf_life_unit, s.shelf_life_days,
+  s.source, s.shelf_life_value, s.shelf_life_unit, s.shelf_life_days, s.date_precision,
+  DATE_FORMAT(s.mfg_date, '%Y-%m-%d') AS mfg_date,
+  DATE_FORMAT(s.expiry_date, '%Y-%m-%d') AS expiry_date,
   s.outlet_id, o.outlet_name,
   s.created_by, ce.employee_name AS created_by_name,
   s.updated_by, ue.employee_name AS updated_by_name,
@@ -69,8 +71,9 @@ class ShelfLifeRepository {
 
   async insert(row) {
     const cols = [
-      "item_code", "item_name", "capture_mode", "scanned_barcode", "shelf_life_value",
-      "shelf_life_unit", "shelf_life_days", "outlet_id", "created_by", "updated_by",
+      "item_code", "item_name", "capture_mode", "scanned_barcode", "source", "shelf_life_value",
+      "shelf_life_unit", "shelf_life_days", "date_precision", "mfg_date", "expiry_date",
+      "outlet_id", "created_by", "updated_by",
     ];
     const res = await this._query(
       `INSERT INTO item_shelf_life (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
@@ -80,14 +83,19 @@ class ShelfLifeRepository {
     return res.insertId;
   }
 
-  async update(id, { shelf_life_value, shelf_life_unit, shelf_life_days, scanned_barcode, capture_mode, outlet_id }, updatedBy) {
+  async update(id, f, updatedBy) {
     const res = await this._query(
       `UPDATE item_shelf_life
-         SET shelf_life_value = ?, shelf_life_unit = ?, shelf_life_days = ?,
+         SET source = ?, shelf_life_value = ?, shelf_life_unit = ?, shelf_life_days = ?,
+             date_precision = ?, mfg_date = ?, expiry_date = ?,
              scanned_barcode = COALESCE(?, scanned_barcode), capture_mode = COALESCE(?, capture_mode),
              outlet_id = COALESCE(?, outlet_id), updated_by = ?
        WHERE id = ?`,
-      [shelf_life_value, shelf_life_unit, shelf_life_days, scanned_barcode || null, capture_mode || null, outlet_id || null, updatedBy, id],
+      [
+        f.source, f.shelf_life_value, f.shelf_life_unit, f.shelf_life_days,
+        f.date_precision || null, f.mfg_date || null, f.expiry_date || null,
+        f.scanned_barcode || null, f.capture_mode || null, f.outlet_id || null, updatedBy, id,
+      ],
       "UPDATE"
     );
     return res.affectedRows;

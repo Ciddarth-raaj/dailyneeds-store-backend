@@ -13,21 +13,27 @@ const { UNITS } = require("../usecase/shelf_life");
  * and may correct every entry. The capturing outlet is recorded from the
  * login (store_id) for reference only.
  */
+// Either "best before N <unit>" or the MFG and expiry dates printed.
+const LIFE = {
+  source: Joi.string().valid(["best_before", "dates"]).default("best_before"),
+  value: Joi.when("source", { is: "best_before", then: Joi.number().integer().min(1).max(36500).required(), otherwise: Joi.any().strip() }),
+  unit: Joi.when("source", { is: "best_before", then: Joi.string().valid(UNITS).required(), otherwise: Joi.any().strip() }),
+  precision: Joi.when("source", { is: "dates", then: Joi.string().valid(["day", "month"]).required(), otherwise: Joi.any().strip() }),
+  mfg: Joi.when("source", { is: "dates", then: Joi.string().trim().max(10).required(), otherwise: Joi.any().strip() }),
+  expiry: Joi.when("source", { is: "dates", then: Joi.string().trim().max(10).required(), otherwise: Joi.any().strip() }),
+};
+
 const saveSchema = Joi.object({
   item_code: Joi.number().integer().allow(null),
   item_name: Joi.string().trim().max(200).allow("", null),
   capture_mode: Joi.string().valid(["barcode", "manual"]).required(),
   scanned_barcode: Joi.string().trim().max(40).allow("", null),
-  value: Joi.number().integer().min(1).max(36500).required(),
-  unit: Joi.string().valid(UNITS).required(),
+  ...LIFE,
   on_existing: Joi.string().valid("replace").allow(null),
   existing_id: Joi.number().integer().allow(null),
 });
 
-const patchSchema = Joi.object({
-  value: Joi.number().integer().min(1).max(36500).required(),
-  unit: Joi.string().valid(UNITS).required(),
-});
+const patchSchema = Joi.object(LIFE);
 
 const listSchema = Joi.object({
   supplier: Joi.string().trim().max(40).allow(""),
