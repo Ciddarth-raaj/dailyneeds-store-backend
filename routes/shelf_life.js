@@ -7,7 +7,8 @@ const { UNITS } = require("../usecase/shelf_life");
  * /shelf-life — shelf life capture (one current value per item).
  *
  *   view_shelf_life  see the list
- *   add_shelf_life   scan / search, save, replace, correct a value
+ *   add_shelf_life   scan / search, save, replace, correct a value, read
+ *                    the dates from a photo (POST /read-photo, saves nothing)
  *
  * Shelf life belongs to the product, not to an outlet, so every holder sees
  * and may correct every entry. The capturing outlet is recorded from the
@@ -31,6 +32,14 @@ const saveSchema = Joi.object({
   ...LIFE,
   on_existing: Joi.string().valid("replace").allow(null),
   existing_id: Joi.number().integer().allow(null),
+  // Set when the form was filled from a photo (POST /read-photo).
+  ai_call_id: Joi.number().integer().min(1).allow(null),
+});
+
+// One photo of the date panel, resized on the phone; base64 without "data:".
+const photoSchema = Joi.object({
+  image: Joi.string().base64().max(8 * 1024 * 1024).required(),
+  media_type: Joi.string().valid(["image/jpeg", "image/png", "image/webp"]).default("image/jpeg"),
 });
 
 const patchSchema = Joi.object(LIFE);
@@ -81,6 +90,7 @@ class ShelfLifeRoutes {
         outlet_id: ownOutlet(req),
         can_add: await permissions.has(req, "add_shelf_life"),
         units: UNITS,
+        photo_enabled: U.photoEnabled(),
       }))
     );
 
@@ -99,6 +109,12 @@ class ShelfLifeRoutes {
           q: f.q || null,
         });
       })
+    );
+
+    router.post(
+      "/read-photo",
+      need("add_shelf_life"),
+      handle((req) => U.readPhoto(validate(req.body || {}, photoSchema), ownOutlet(req), employeeId(req)))
     );
 
     router.post(

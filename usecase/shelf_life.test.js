@@ -144,4 +144,12 @@ describe("shelf life routes", () => {
     assert.equal((await call("PATCH", "/1", "viewer", { value: 3, unit: "months" })).status, 403);
     assert.equal((await call("PATCH", "/1", "staff", { value: 3, unit: "months" })).body.data.shelf_life_days, 90);
   });
+
+  it("read-photo: capture permission only; off (503) without a key; photo_enabled in config", async () => {
+    assert.equal((await call("GET", "/config", "viewer")).body.data.photo_enabled, false);
+    assert.equal((await call("POST", "/read-photo", "viewer", { image: "QUJD" })).status, 403);
+    assert.equal((await call("POST", "/read-photo", "staff", { image: "not base64!" })).status, 400);
+    assert.equal((await call("POST", "/read-photo", "staff", { image: "QUJD", media_type: "image/gif" })).status, 400);
+    assert.equal((await call("POST", "/read-photo", "staff", { image: "QUJD" })).status, 503);
+  });
 });

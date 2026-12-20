@@ -44,9 +44,65 @@ function shelfLifeFromDates({ precision, mfg, expiry }) {
  * and item master search (passed in as `items`).
  */
 class ShelfLifeUsecase {
-  constructor(repo, items) {
+  /** reader: services/shelf_life_photo_reader (optional; photo reading off without it). */
+  constructor(repo, items, reader = null) {
     this.repo = repo;
     this.items = items;
+    this.reader = reader;
+  }
+
+  photoEnabled() {
+    return Boolean(this.reader && this.reader.isConfigured());
+  }
+
+  /**
+   * Read the date panel from one photo. Logs the call (tokens, cost, what was
+   * read; never the photo) and returns the form to pre-fill, or form null when
+   * no shelf life could be read. Saves nothing.
+   */
+  async readPhoto({ image, media_type }, outletId, employeeId) {
+    if (!this.photoEnabled()) throw fail(503, "Photo reading is not set up on the server");
+    const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10); // IST
+    const r = await this.reader.readDatePanel({ image, mediaType: media_type, today });
+    const form = this.reader.toForm(r.reading, shelfLifeFromDates);
+    const aiCallId = await this.repo.insertAiCall({
+      purpose: "shelf_life",
+      employee_id: employeeId || null,
+      model: r.model,
+      input_tokens: (r.usage && r.usage.input_tokens) || 0,
+      output_tokens: (r.usage && r.usage.output_tokens) || 0,
+      cost_usd: r.cost_usd,
+      latency_ms: r.latency_ms,
+      result_json: JSON.stringify({ reading: r.reading, form, outlet_id: outletId || null }),
+    });
+    return {
+      ai_call_id: aiCallId,
+      form,
+      confidence: r.reading.confidence,
+      date_text: r.reading.date_text,
+      photo_issue: r.reading.photo_issue || (form ? "" : "No shelf life found in the photo - retake it or type it"),
+    };
+  }
+
+  /**
+   * typed / ai_accepted / ai_corrected for a save that cites an AI reading:
+   * accepted when the saved shelf life is what the AI form gave.
+   */
+  async dateSource(aiCallId, life) {
+    if (!aiCallId) return { date_source: "typed", ai_call_id: null };
+    const call = await this.repo.getAiCall(aiCallId);
+    if (!call || call.purpose !== "shelf_life") return { date_source: "typed", ai_call_id: null };
+    let form = null;
+    try {
+      form = JSON.parse(call.result_json || "{}").form;
+    } catch (e) {
+      form = null;
+    }
+    const ai = form ? this.resolve(form) : null;
+    const same =
+      ai && !ai.error && ai.source === life.source && ai.days === life.days &&
+      (ai.mfg_date || null) === (life.mfg_date || null) && (ai.expiry_date || null) === (life.expiry_date || null);
+    return { date_source: same ? "ai_accepted" : "ai_corrected", ai_call_id: Number(aiCallId) };
   }
 
   lookup(barcode, outletId) {
@@ -78,6 +134,7 @@ class ShelfLifeUsecase {
     }
 
     const row = {
+      ...(await this.dateSource(body.ai_call_id, life)),
       item_code: itemCode,
       item_name: itemName.slice(0, 200),
       capture_mode: body.capture_mode === "barcode" ? "barcode" : "manual",
@@ -149,7 +206,7 @@ class ShelfLifeUsecase {
   }
 }
 
-module.exports = (repo, items) => new ShelfLifeUsecase(repo, items);
+module.exports = (repo, items, reader) => new ShelfLifeUsecase(repo, items, reader);
 module.exports.shelfLifeDays = shelfLifeDays;
 module.exports.shelfLifeFromDates = shelfLifeFromDates;
 module.exports.UNITS = Object.keys(UNITS);

@@ -1,0 +1,157 @@
+/**
+ * Shelf Life Capture from a photo: reading -> form, the request sent to
+ * Claude, call logging, and AI accepted / corrected on save. Uses a fake
+ * client: no network, no key.
+ *
+ *   node --test usecase/shelf_life_photo.test.js
+ */
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const reader = require("../services/shelf_life_photo_reader");
+const buildUsecase = require("./shelf_life");
+const { shelfLifeFromDates } = buildUsecase;
+
+const reading = (o) => reader.cleanReading({ mfg: "", expiry: "", best_before_value: 0, best_before_unit: "none", date_text: "", confidence: "high", photo_issue: "", ...o });
+
+function fakeClient(reply, stop = "end_turn") {
+  const calls = [];
+  return {
+    calls,
+    messages: {
+      create: async (req) => {
+        calls.push(req);
+        return {
+          model: "claude-haiku-5-5",
+          stop_reason: stop,
+          usage: { input_tokens: 1600, output_tokens: 300 },
+          content: [{ type: "text", text: JSON.stringify(reply) }],
+        };
+      },
+    },
+  };
+}
+
+function fakeRepo() {
+  const rows = [];
+  const calls = [];
+  return {
+    rows,
+    calls,
+    findExisting: async (r) => rows.find((x) => x.item_code === r.item_code) || null,
+    insert: async (r) => {
+      rows.push({ ...r, id: rows.length + 1 });
+      return rows.length;
+    },
+    getById: async (id) => rows.find((x) => x.id === id) || null,
+    update: async () => 1,
+    insertAiCall: async (c) => {
+      calls.push({ ...c, id: calls.length + 1 });
+      return calls.length;
+    },
+    getAiCall: async (id) => calls.find((c) => c.id === Number(id)) || null,
+  };
+}
+const items = { repo: { getItem: async (id) => ({ product_id: id, de_name: "TEST ITEM" }) } };
+
+describe("shelf life photo reader", () => {
+  it("cleans dates: keeps real YYYY-MM-DD / YYYY-MM, drops the rest", () => {
+    assert.equal(reader.cleanDate("2026-08-05"), "2026-08-05");
+    assert.equal(reader.cleanDate("2026-08"), "2026-08");
+    assert.equal(reader.cleanDate("2027-02-30"), "");
+    assert.equal(reader.cleanDate("2026-13"), "");
+    assert.equal(reader.cleanDate("05/08/26"), "");
+  });
+
+  it("a printed best-before period wins over the dates", () => {
+    const r = reading({ mfg: "2026-03-12", best_before_value: 9, best_before_unit: "months" });
+    assert.deepEqual(reader.toForm(r, shelfLifeFromDates), { source: "best_before", value: 9, unit: "months" });
+  });
+
+  it("MFG + expiry become dates, by day or by month", () => {
+    assert.deepEqual(reader.toForm(reading({ mfg: "2026-10-01", expiry: "2027-03-30" }), shelfLifeFromDates), {
+      source: "dates", precision: "day", mfg: "2026-10-01", expiry: "2027-03-30",
+    });
+    assert.deepEqual(reader.toForm(reading({ mfg: "2026-10", expiry: "2027-07" }), shelfLifeFromDates), {
+      source: "dates", precision: "month", mfg: "2026-10", expiry: "2027-07",
+    });
+    // One with a day, one without: compared by month.
+    assert.deepEqual(reader.toForm(reading({ mfg: "2026-10-14", expiry: "2027-07" }), shelfLifeFromDates), {
+      source: "dates", precision: "month", mfg: "2026-10", expiry: "2027-07",
+    });
+  });
+
+  it("no form when nothing usable was read, or expiry is not after MFG", () => {
+    assert.equal(reader.toForm(reading({}), shelfLifeFromDates), null);
+    assert.equal(reader.toForm(reading({ mfg: "2026-10-01" }), shelfLifeFromDates), null);
+    assert.equal(reader.toForm(reading({ mfg: "2027-10-01", expiry: "2026-10-01" }), shelfLifeFromDates), null);
+    assert.equal(reader.toForm(reading({ best_before_value: 9, best_before_unit: "none" }), shelfLifeFromDates), null);
+  });
+
+  it("sends one image to Claude Haiku with the JSON schema, and prices the call", async () => {
+    const client = fakeClient({ mfg: "2026-03-12", expiry: "", best_before_value: 9, best_before_unit: "months", date_text: "PKD 12/03/26 BB 9 MONTHS", confidence: "high", photo_issue: "" });
+    const r = await reader.readDatePanel({ image: "QUJD", mediaType: "image/jpeg", today: "2026-12-20" }, client);
+    const req = client.calls[0];
+    assert.equal(req.model, "claude-haiku-5-5");
+    assert.equal(req.output_config.format.type, "json_schema");
+    assert.equal(req.messages[0].content[0].type, "image");
+    assert.equal(req.messages[0].content[0].source.data, "QUJD");
+    assert.match(req.messages[0].content[1].text, /2026-12-20/);
+    assert.equal(r.reading.best_before_value, 9);
+    assert.ok(Math.abs(r.cost_usd - (1600 * 0.1 + 300 * 0.5) / 1e6) < 1e-12);
+  });
+
+  it("a refusal comes back as a retake message, not an error", async () => {
+    const r = await reader.readDatePanel({ image: "QUJD", mediaType: "image/jpeg", today: "2026-12-20" }, fakeClient({}, "refusal"));
+    assert.match(r.reading.photo_issue, /retake/);
+    assert.equal(r.reading.confidence, "low");
+  });
+});
+
+describe("shelf life usecase with photo", () => {
+  const stubReader = (raw) => ({
+    isConfigured: () => true,
+    toForm: reader.toForm,
+    readDatePanel: async () => ({ reading: reader.cleanReading(raw), model: "claude-haiku-5-5", usage: { input_tokens: 10, output_tokens: 5 }, cost_usd: 0.0000035, latency_ms: 900 }),
+  });
+
+  it("is off without a reader or key", async () => {
+    assert.equal(buildUsecase(fakeRepo(), items).photoEnabled(), false);
+    const off = { ...stubReader({}), isConfigured: () => false };
+    const U = buildUsecase(fakeRepo(), items, off);
+    assert.equal(U.photoEnabled(), false);
+    await assert.rejects(U.readPhoto({ image: "QUJD" }, 1, 7), (e) => e.status === 503);
+  });
+
+  it("logs the call (no photo) and returns the form; accepted when saved as read", async () => {
+    const repo = fakeRepo();
+    const U = buildUsecase(repo, items, stubReader({ mfg: "2026-10-01", expiry: "2027-03-30", best_before_value: 0, best_before_unit: "none", date_text: "MFD 01/10/26 EXP 30/03/27", confidence: "high", photo_issue: "" }));
+    const out = await U.readPhoto({ image: "QUJD", media_type: "image/jpeg" }, 3, 7);
+    assert.deepEqual(out.form, { source: "dates", precision: "day", mfg: "2026-10-01", expiry: "2027-03-30" });
+    assert.equal(out.ai_call_id, 1);
+    assert.equal(repo.calls[0].purpose, "shelf_life");
+    assert.equal(repo.calls[0].employee_id, 7);
+    assert.ok(!repo.calls[0].result_json.includes("QUJD"), "photo is not stored");
+
+    const saved = await U.save({ item_code: 100001, capture_mode: "barcode", ...out.form, ai_call_id: out.ai_call_id }, 3, 7);
+    assert.equal(saved.entry.date_source, "ai_accepted");
+    assert.equal(saved.entry.ai_call_id, 1);
+  });
+
+  it("corrected when staff change the value; typed without a reading", async () => {
+    const repo = fakeRepo();
+    const U = buildUsecase(repo, items, stubReader({ mfg: "", expiry: "", best_before_value: 9, best_before_unit: "months", date_text: "", confidence: "medium", photo_issue: "" }));
+    const out = await U.readPhoto({ image: "QUJD" }, 3, 7);
+    const a = await U.save({ item_code: 1, capture_mode: "barcode", source: "best_before", value: 6, unit: "months", ai_call_id: out.ai_call_id }, 3, 7);
+    assert.equal(a.entry.date_source, "ai_corrected");
+    const b = await U.save({ item_code: 2, capture_mode: "barcode", source: "best_before", value: 6, unit: "months" }, 3, 7);
+    assert.equal(b.entry.date_source, "typed");
+    assert.equal(b.entry.ai_call_id, null);
+  });
+
+  it("no shelf life in the photo: form null with a retake hint", async () => {
+    const U = buildUsecase(fakeRepo(), items, stubReader({ confidence: "low" }));
+    const out = await U.readPhoto({ image: "QUJD" }, 3, 7);
+    assert.equal(out.form, null);
+    assert.ok(out.photo_issue);
+  });
+});

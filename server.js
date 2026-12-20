@@ -1664,7 +1664,10 @@ class Server {
     // Shelf life capture (routes/shelf_life.js): finds items the same way.
     this.shelfLifeUsecase = require("./usecase/shelf_life")(
       require("./repository/shelf_life")(this.mysql.connection),
-      this.expiryLogUsecase
+      this.expiryLogUsecase,
+      // Dates read from a photo of the pack (Claude Haiku); needs
+      // ANTHROPIC_API_KEY in .env, else the photo button is hidden.
+      require("./services/shelf_life_photo_reader")
     );
     // Barcodes: runway's article_eans, read with the same client as the
     // daily stock sync.

@@ -8,6 +8,7 @@ const { ONE_BRAND, ONE_SUPPLIER, outletName, employeeName } = require("./expiry_
 const SELECT = `
   s.id, s.item_code, s.item_name, s.capture_mode, s.scanned_barcode,
   s.source, s.shelf_life_value, s.shelf_life_unit, s.shelf_life_days, s.date_precision,
+  s.date_source, s.ai_call_id,
   DATE_FORMAT(s.mfg_date, '%Y-%m-%d') AS mfg_date,
   DATE_FORMAT(s.expiry_date, '%Y-%m-%d') AS expiry_date,
   s.outlet_id, ${outletName("s.outlet_id")} AS outlet_name,
@@ -71,7 +72,7 @@ class ShelfLifeRepository {
     const cols = [
       "item_code", "item_name", "capture_mode", "scanned_barcode", "source", "shelf_life_value",
       "shelf_life_unit", "shelf_life_days", "date_precision", "mfg_date", "expiry_date",
-      "outlet_id", "created_by", "updated_by",
+      "outlet_id", "created_by", "updated_by", "date_source", "ai_call_id",
     ];
     const res = await this._query(
       `INSERT INTO item_shelf_life (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
@@ -87,12 +88,14 @@ class ShelfLifeRepository {
          SET source = ?, shelf_life_value = ?, shelf_life_unit = ?, shelf_life_days = ?,
              date_precision = ?, mfg_date = ?, expiry_date = ?,
              scanned_barcode = COALESCE(?, scanned_barcode), capture_mode = COALESCE(?, capture_mode),
-             outlet_id = COALESCE(?, outlet_id), updated_by = ?
+             outlet_id = COALESCE(?, outlet_id), updated_by = ?,
+             date_source = COALESCE(?, date_source), ai_call_id = IF(? IS NULL, ai_call_id, ?)
        WHERE id = ?`,
       [
         f.source, f.shelf_life_value, f.shelf_life_unit, f.shelf_life_days,
         f.date_precision || null, f.mfg_date || null, f.expiry_date || null,
-        f.scanned_barcode || null, f.capture_mode || null, f.outlet_id || null, updatedBy, id,
+        f.scanned_barcode || null, f.capture_mode || null, f.outlet_id || null, updatedBy,
+        f.date_source || null, f.date_source || null, f.ai_call_id || null, id,
       ],
       "UPDATE"
     );
@@ -119,6 +122,26 @@ class ShelfLifeRepository {
       params,
       "LIST"
     );
+  }
+
+  /** One AI call (ai_call_log); the photo is never stored. */
+  async insertAiCall(c) {
+    const res = await this._query(
+      `INSERT INTO ai_call_log (purpose, employee_id, model, input_tokens, output_tokens, cost_usd, latency_ms, result_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [c.purpose, c.employee_id, c.model, c.input_tokens, c.output_tokens, c.cost_usd, c.latency_ms, c.result_json],
+      "INSERT_AI_CALL"
+    );
+    return res.insertId;
+  }
+
+  async getAiCall(id) {
+    const rows = await this._query(
+      "SELECT id, purpose, model, result_json FROM ai_call_log WHERE id = ?",
+      [id],
+      "GET_AI_CALL"
+    );
+    return rows[0] || null;
   }
 
   listSuppliers() {
