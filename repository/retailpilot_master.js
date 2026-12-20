@@ -98,7 +98,8 @@ class RetailPilotMasterRepository {
    * Insert new products, update the RetailPilot-owned fields of existing
    * ones. A display name set here is kept; a blank one takes the article
    * name. A blank RetailPilot name, preparation type or manufacturer never
-   * wipes ours; the hierarchy ids are always RetailPilot's.
+   * wipes ours; the hierarchy ids are always RetailPilot's. Purchase return
+   * and shelf life are kept when RetailPilot gave none this run.
    */
   async upsertProducts(rows) {
     const cols = [
@@ -113,6 +114,8 @@ class RetailPilotMasterRepository {
       "category_id",
       "subcategory_id",
       "brand_id",
+      "purchase_return_allowed",
+      "shelf_life_days",
     ];
     let affected = 0;
     for (const batch of chunk(rows, CHUNK)) {
@@ -129,7 +132,9 @@ class RetailPilotMasterRepository {
            department_id = VALUES(department_id),
            category_id = VALUES(category_id),
            subcategory_id = VALUES(subcategory_id),
-           brand_id = VALUES(brand_id)`,
+           brand_id = VALUES(brand_id),
+           purchase_return_allowed = COALESCE(VALUES(purchase_return_allowed), purchase_return_allowed),
+           shelf_life_days = COALESCE(VALUES(shelf_life_days), shelf_life_days)`,
         batch.flatMap((r) => cols.map((c) => r[c] ?? null)),
         "UPSERT_PRODUCTS"
       );

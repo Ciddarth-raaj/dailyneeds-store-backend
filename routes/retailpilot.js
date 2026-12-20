@@ -32,7 +32,7 @@ const SYNCS = [
     key: "products",
     log_type: "product_sync",
     label: "Products",
-    description: "Product master: new items, names, departments, categories, subcategories, brands",
+    description: "Product master: new items, names, departments, categories, subcategories, brands, purchase return (Y/N) and shelf life (days)",
     schedule: (c) => (c.stockSyncEnabled ? "Daily 6:00 AM (with Stock & Prices)" : "Not scheduled"),
     crons: (c) => (c.stockSyncEnabled ? ["0 6 * * *"] : []),
     // The scheduled product sync runs inside the 6:00 Stock & Prices run,
@@ -89,15 +89,6 @@ const SYNCS = [
     description: "Article barcodes (EANs, several per article) for scanning in Expiry Capture",
     schedule: (c) => (c.barcodeSyncEnabled ? "Daily 6:40 AM" : "Not scheduled"),
     crons: (c) => (c.barcodeSyncEnabled ? ["40 6 * * *"] : []),
-    permission: "sync_retailpilot_stock",
-  },
-  {
-    key: "return_flags",
-    log_type: "expiry_return_sync",
-    label: "Purchase Return & Shelf Life",
-    description: "Per item: purchase return allowed (Y/N) and total shelf life in days, for Expiry Capture and the Expiry Log",
-    schedule: () => "Daily 6:45 AM",
-    crons: () => ["45 6 * * *"],
     permission: "sync_retailpilot_stock",
   },
 ];
@@ -184,7 +175,6 @@ class RetailPilotRoutes {
     startRoute("/article-store-master-sync", "view_products", (id) => this.deps.startArticleStoreMaster(id));
     startRoute("/supplier-sync", "add_product_distributor", (id) => this.deps.startSupplierSync(id));
     startRoute("/barcode-sync", "sync_retailpilot_stock", (id) => this.deps.startBarcodeSync(id));
-    startRoute("/return-flag-sync", "sync_retailpilot_stock", (id) => this.deps.startReturnSync(id));
   }
 
   getRouter() {

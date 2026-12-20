@@ -178,7 +178,66 @@ function productRows(articles, productIdOf, taxonomy) {
   return rows;
 }
 
+/**
+ * Item master fields from RetailPilot article attributes (masterhub
+ * derived.article_store_attributes): purchase return allowed and total
+ * shelf life in days. Read by the product sync, one row per article.
+ */
+const RETURN_ATTRIBUTE = "purchase_return_allowed";
+const SHELF_LIFE_ATTRIBUTE = "total_shelf_life_in_days";
+const ITEM_FACTS_QUERY = `
+SELECT a.article_id, a.store_id, a.attr_id, a.attr_value
+FROM derived.article_store_attributes a
+WHERE a.attr_id IN ('${RETURN_ATTRIBUTE}', '${SHELF_LIFE_ATTRIBUTE}')
+ORDER BY a.article_id, a.attr_id, a.store_id`;
+
+const TRUE_WORDS = new Set(["true", "t", "1", "yes", "y"]);
+const FALSE_WORDS = new Set(["false", "f", "0", "no", "n"]);
+
+/**
+ * One row per article: { article_id, return_allowed (true / false / null),
+ * shelf_life_days (whole days / null) }. RetailPilot keeps one value per
+ * item today; should an item's stores ever disagree, return is taken as no
+ * (the safe side) and the shortest shelf life is kept, and the item is
+ * counted in `mixed`. Values that do not parse are counted in `skipped`.
+ */
+function itemFactRows(raw) {
+  const items = new Map();
+  const mixed = new Set();
+  let skipped = 0;
+  const get = (id) => {
+    if (!items.has(id)) items.set(id, { article_id: id, return_allowed: null, shelf_life_days: null });
+    return items.get(id);
+  };
+  (raw || []).forEach((r) => {
+    const id = Number(r && r.article_id);
+    const v = String(r && r.attr_value != null ? r.attr_value : "").trim().toLowerCase();
+    if (!Number.isInteger(id) || id <= 0) return skipped++;
+    if (r.attr_id === RETURN_ATTRIBUTE) {
+      let allowed;
+      if (TRUE_WORDS.has(v)) allowed = true;
+      else if (FALSE_WORDS.has(v)) allowed = false;
+      else return skipped++;
+      const it = get(id);
+      if (it.return_allowed !== null && it.return_allowed !== allowed) mixed.add(id);
+      it.return_allowed = it.return_allowed === null ? allowed : it.return_allowed && allowed;
+    } else if (r.attr_id === SHELF_LIFE_ATTRIBUTE) {
+      const days = Number(v);
+      if (!/^\d+(\.\d+)?$/.test(v) || !(days > 0)) return skipped++;
+      const it = get(id);
+      const d = Math.round(days);
+      if (it.shelf_life_days !== null && it.shelf_life_days !== d) mixed.add(id);
+      it.shelf_life_days = it.shelf_life_days === null ? d : Math.min(it.shelf_life_days, d);
+    }
+  });
+  return { rows: [...items.values()], mixed: mixed.size, skipped };
+}
+
 module.exports = {
+  RETURN_ATTRIBUTE,
+  SHELF_LIFE_ATTRIBUTE,
+  ITEM_FACTS_QUERY,
+  itemFactRows,
   LEVELS,
   LEVEL_ORDER,
   buildArticleQuery,
