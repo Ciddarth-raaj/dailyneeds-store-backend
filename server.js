@@ -1657,6 +1657,19 @@ class Server {
       this.stockAuditRepo
     );
     this.stockAuditUsecase = require("./usecase/stock_audit")(this.stockAuditRepo, { sync: this.stockAuditSyncUsecase });
+    // Expiry log (routes/expiry_log.js). Writes only expiry_log and its
+    // barcode copy; the item master and RetailPilot are read-only here.
+    this.expiryLogRepo = require("./repository/expiry_log")(this.mysql.connection);
+    this.expiryLogUsecase = require("./usecase/expiry_log")(this.expiryLogRepo, require("./config/expiry_log"));
+    this.expiryBarcodeSync = require("./usecase/expiry_barcode_sync")(
+      require("./services/retailpilot_spectra")({
+        ...require("./config/retailpilot"),
+        baseUrl: require("./config/retailpilot").masterhubBaseUrl,
+        product: require("./config/retailpilot").masterhubProduct,
+      }),
+      this.expiryLogRepo,
+      require("./config/expiry_log").barcodeSource
+    );
     const retailPilotSuppliersRepo = require("./repository/retailpilot_suppliers")(this.mysql.connection);
     this.retailPilotSupplierSyncUsecase = require("./usecase/retailpilot_supplier_sync")(
       require("./services/retailpilot_spectra")({
@@ -2568,6 +2581,15 @@ class Server {
         ...require("./config/stock_audit"),
       }).getRouter()
     );
+    app.use(
+      "/expiry-log",
+      require("./routes/expiry_log")({
+        usecase: this.expiryLogUsecase,
+        permissions: this.permissions,
+        barcodeSync: this.expiryBarcodeSync,
+        nearExpiryDays: require("./config/expiry_log").nearExpiryDays,
+      }).getRouter()
+    );
     app.use("/sales-report", salesDashboardRouter.getRouter());
     app.use("/business-dashboard", businessDashboardRouter.getRouter());
     app.use("/warehouse-flow", warehouseFlowRouter.getRouter());
@@ -2704,6 +2726,25 @@ class Server {
       for (const schedule of ["0 10 * * *", "30 12 * * *", "0 16 * * *"]) {
         this.cronService.register("retailpilot_supplier_sync", schedule, supplierSyncJob, { preventOverlap: true });
       }
+    }
+
+    // Expiry log: daily copy of RetailPilot article barcodes at 6:40, after
+    // the 6:00 article run. Only once the barcode source is configured
+    // (config/expiry_log.js); POST /expiry-log/barcode-sync runs it by hand.
+    if (require("./config/expiry_log").barcodeSyncEnabled) {
+      const runBarcodeSync = async () => {
+        const r = await this.expiryBarcodeSync.run();
+        if (r.code !== 200) throw new Error(r.msg);
+        return r;
+      };
+      this.cronService.register(
+        "expiry_barcode_sync",
+        "40 6 * * *",
+        this.apiSyncLogger
+          ? this.apiSyncLogger.wrapCron("expiry_barcode_sync", "/expiry-log/barcode-sync", runBarcodeSync)
+          : runBarcodeSync,
+        { preventOverlap: true }
+      );
     }
 
     // The Article Store Master report is built right after the 6:00 Stock &
