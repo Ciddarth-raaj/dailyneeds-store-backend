@@ -2268,7 +2268,8 @@ class Server {
     );
     const productsExpiryCheckerRouter =
       require("./routes/products_expiry_checker")(
-        this.productsExpiryCheckerUsecase
+        this.productsExpiryCheckerUsecase,
+        this.permissions
       );
     // The Article Store Master is built straight after every Stock & Prices
     // run, reusing the stock rows that run pulled (so runway's stock is read

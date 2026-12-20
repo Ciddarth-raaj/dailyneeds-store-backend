@@ -13,7 +13,7 @@ class ProductsExpiryCheckerRepository {
   getAll() {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `SELECT pec.products_expiry_checker_id, pec.product_id, pec.expiry_date, pec.ref_file, pec.created_at, pec.updated_at,
+        `SELECT pec.products_expiry_checker_id, pec.product_id, pec.expiry_date, pec.ref_file, pec.ref_file_2, pec.entry_source, pec.created_at, pec.updated_at,
                 p.product_id AS product_product_id, p.de_name AS product_de_name, p.de_display_name AS product_de_display_name,
                 (SELECT image_url FROM product_images WHERE product_id = pec.product_id ORDER BY priority ASC, image_id ASC LIMIT 1) AS product_image_url
          FROM ${TABLE} pec
@@ -36,6 +36,8 @@ class ProductsExpiryCheckerRepository {
             product_id: r.product_id,
             expiry_date: r.expiry_date,
             ref_file: r.ref_file,
+            ref_file_2: r.ref_file_2 || null,
+            source: r.entry_source || "manual",
             created_at: r.created_at,
             updated_at: r.updated_at,
             product:
@@ -68,7 +70,7 @@ class ProductsExpiryCheckerRepository {
   getById(products_expiry_checker_id) {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `SELECT pec.products_expiry_checker_id, pec.product_id, pec.expiry_date, pec.ref_file, pec.created_at, pec.updated_at,
+        `SELECT pec.products_expiry_checker_id, pec.product_id, pec.expiry_date, pec.ref_file, pec.ref_file_2, pec.entry_source, pec.created_at, pec.updated_at,
                 p.product_id AS product_product_id, p.de_name AS product_de_name, p.de_display_name AS product_de_display_name,
                 (SELECT image_url FROM product_images WHERE product_id = pec.product_id ORDER BY priority ASC, image_id ASC LIMIT 1) AS product_image_url
          FROM ${TABLE} pec
@@ -84,6 +86,8 @@ class ProductsExpiryCheckerRepository {
             product_id: r.product_id,
             expiry_date: r.expiry_date,
             ref_file: r.ref_file,
+            ref_file_2: r.ref_file_2 || null,
+            source: r.entry_source || "manual",
             created_at: r.created_at,
             updated_at: r.updated_at,
             product:
@@ -110,8 +114,14 @@ class ProductsExpiryCheckerRepository {
   create(data) {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `INSERT INTO ${TABLE} (product_id, expiry_date, ref_file) VALUES (?, ?, ?)`,
-        [data.product_id, data.expiry_date, data.ref_file || null],
+        `INSERT INTO ${TABLE} (product_id, expiry_date, ref_file, ref_file_2, entry_source) VALUES (?, ?, ?, ?, ?)`,
+        [
+          data.product_id,
+          data.expiry_date,
+          data.ref_file || null,
+          data.ref_file_2 || null,
+          data.source || "manual"
+        ],
         (err, res) => {
           if (err) {
             logger.Log({
@@ -378,6 +388,88 @@ class ProductsExpiryCheckerRepository {
             return reject(err);
           }
           resolve({ code: 200, affectedRows: res.affectedRows });
+        }
+      );
+    });
+  }
+
+  // --- photo scan ---
+
+  /**
+   * The existing log entry for this product + expiry date, if any, so a scan
+   * of a product already logged adds the branch qty to it instead of
+   * creating a duplicate entry.
+   */
+  findByProductAndExpiry(product_id, expiry_date) {
+    return new Promise((resolve, reject) => {
+      this.db.query(
+        `SELECT products_expiry_checker_id, ref_file, ref_file_2 FROM ${TABLE}
+         WHERE product_id = ? AND expiry_date = ?
+         ORDER BY products_expiry_checker_id ASC LIMIT 1`,
+        [product_id, expiry_date],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.PRODUCTS_EXPIRY_CHECKER",
+              code: "REPOSITORY.PRODUCTS_EXPIRY_CHECKER.FIND_BY_PRODUCT_EXPIRY",
+              description: err.toString(),
+              category: "",
+              ref: {}
+            });
+            return reject(err);
+          }
+          resolve((rows && rows[0]) || null);
+        }
+      );
+    });
+  }
+
+  /**
+   * Item-master rows whose name / brand contain the most of `terms`.
+   * Each term is matched as a substring, so "aashirvaad" finds
+   * "AASHIRVAAD ATTA 5KG". Live (RetailPilot-linked) articles rank first on
+   * a tie.
+   */
+  searchItemMasterCandidates(terms, limit) {
+    const clean = (terms || []).filter(Boolean).slice(0, 10);
+    if (clean.length === 0) return Promise.resolve([]);
+    const hay =
+      "LOWER(CONCAT_WS(' ', p.de_name, p.de_display_name, p.gf_item_name, b.brand_name, p.measure, p.measure_in))";
+    const likes = clean.map((t) => `%${t.replace(/[\\%_]/g, (c) => "\\" + c)}%`);
+    const scoreSql = likes.map(() => `(${hay} LIKE ?)`).join(" + ");
+    return new Promise((resolve, reject) => {
+      this.db.query(
+        `SELECT top.*,
+                (SELECT image_url FROM product_images WHERE product_id = top.product_id ORDER BY priority ASC, image_id ASC LIMIT 1) AS image_url
+         FROM (
+           SELECT * FROM (
+             SELECT p.product_id, p.de_name, p.de_display_name, p.gf_item_name,
+                    p.measure, p.measure_in, b.brand_name,
+                    (p.retailpilot_article_id IS NOT NULL) AS is_live,
+                    (${scoreSql}) AS score
+             FROM product_table p
+             LEFT JOIN brands b ON b.brand_id = p.brand_id
+           ) c
+           WHERE c.score > 0
+           ORDER BY c.score DESC, c.is_live DESC, c.product_id DESC
+           LIMIT ?
+         ) top
+         ORDER BY top.score DESC, top.is_live DESC, top.product_id DESC`,
+        [...likes, Number(limit) || 12],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.PRODUCTS_EXPIRY_CHECKER",
+              code: "REPOSITORY.PRODUCTS_EXPIRY_CHECKER.SEARCH_ITEM_MASTER",
+              description: err.toString(),
+              category: "",
+              ref: {}
+            });
+            return reject(err);
+          }
+          resolve(rows || []);
         }
       );
     });

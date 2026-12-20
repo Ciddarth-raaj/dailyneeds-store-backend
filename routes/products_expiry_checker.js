@@ -1,14 +1,107 @@
 const router = require("express").Router();
 const Joi = require("@hapi/joi");
 const respondError = require("../utils/http");
+const { EXPIRY_SCAN_MAX_PHOTOS } = require("../constants/expiry_photo_scan");
+
+// Photos must be ones the app uploaded (asset upload, folder "expiry-checker"):
+// the URL is handed to the model, so arbitrary URLs are not accepted.
+const isScanPhotoUrl = (value) => {
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && u.pathname.includes("/expiry-checker/");
+  } catch (e) {
+    return false;
+  }
+};
+
+const todayInIndia = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 
 class ProductsExpiryCheckerRoutes {
-  constructor(productsExpiryCheckerUsecase) {
+  constructor(productsExpiryCheckerUsecase, permissions) {
     this.productsExpiryCheckerUsecase = productsExpiryCheckerUsecase;
+    this.permissions = permissions;
     this.init();
   }
 
   init() {
+    const canAdd = this.permissions
+      ? this.permissions.require("add_expiry_checker")
+      : (req, res, next) => next();
+
+    // --- Expiry log from photos (before /:id routes) ---
+
+    const scanSchema = Joi.object({
+      photos: Joi.array()
+        .items(Joi.object({ url: Joi.string().uri().required() }))
+        .min(1)
+        .max(EXPIRY_SCAN_MAX_PHOTOS)
+        .required()
+    });
+
+    router.post("/scan", canAdd, async (req, res) => {
+      try {
+        const isValid = Joi.validate(req.body, scanSchema);
+        if (isValid.error) {
+          res.status(400).json({ code: 400, msg: isValid.error.message });
+          return;
+        }
+        if (!req.body.photos.every((p) => isScanPhotoUrl(p.url))) {
+          res.status(400).json({ code: 400, msg: "Upload the photos through the app first" });
+          return;
+        }
+        const data = await this.productsExpiryCheckerUsecase.scanPhotos({
+          photos: req.body.photos,
+          today: todayInIndia()
+        });
+        res.json({ code: 200, data });
+      } catch (err) {
+        if (err && (err.code === 503 || err.code === 422)) {
+          res.status(err.code).json({ code: err.code, msg: err.message });
+          return;
+        }
+        respondError(res, err);
+      }
+    });
+
+    const scanSaveSchema = Joi.object({
+      branch_id: Joi.number().integer().required(),
+      ref_file: Joi.string().uri().optional().allow("", null),
+      ref_file_2: Joi.string().uri().optional().allow("", null),
+      rows: Joi.array()
+        .items(
+          Joi.object({
+            product_id: Joi.number().integer().positive().required(),
+            expiry_date: Joi.string()
+              .regex(/^\d{4}-\d{2}-\d{2}$/)
+              .required(),
+            qty: Joi.number().integer().min(0).required()
+          })
+        )
+        .min(1)
+        .max(50)
+        .required()
+    });
+
+    router.post("/scan/save", canAdd, async (req, res) => {
+      try {
+        const isValid = Joi.validate(req.body, scanSaveSchema);
+        if (isValid.error) {
+          res.status(400).json({ code: 400, msg: isValid.error.message });
+          return;
+        }
+        const created_by =
+          req.decoded && req.decoded.employee_id ? req.decoded.employee_id : null;
+        const result = await this.productsExpiryCheckerUsecase.saveScan({
+          ...req.body,
+          created_by
+        });
+        res.json(result);
+      } catch (err) {
+        respondError(res, err);
+      }
+    });
+
     router.get("/", async (req, res) => {
       try {
         const list = await this.productsExpiryCheckerUsecase.getAll();
@@ -176,6 +269,6 @@ class ProductsExpiryCheckerRoutes {
   }
 }
 
-module.exports = (productsExpiryCheckerUsecase) => {
-  return new ProductsExpiryCheckerRoutes(productsExpiryCheckerUsecase);
+module.exports = (productsExpiryCheckerUsecase, permissions) => {
+  return new ProductsExpiryCheckerRoutes(productsExpiryCheckerUsecase, permissions);
 };
