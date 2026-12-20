@@ -6,7 +6,7 @@ require("dotenv").config();
  *   EXPIRY_LOG_NEAR_DAYS          near-expiry window in days (default 45, a
  *                                 placeholder until confirmed; per-category
  *                                 windows come later)
- *   EXPIRY_BARCODE_TABLE          masterhub table holding article barcodes
+ *   EXPIRY_BARCODE_TABLE          runway table holding article barcodes
  *                                 (default public.article_eans)
  *   EXPIRY_BARCODE_ARTICLE_COLUMN its article id column (default article_id)
  *   EXPIRY_BARCODE_COLUMN         its barcode column (default ean)
@@ -17,7 +17,7 @@ require("dotenv").config();
  */
 const near = parseInt(process.env.EXPIRY_LOG_NEAR_DAYS, 10);
 
-// Default: masterhub public.article_eans (one row per barcode, retired
+// Default: runway public.article_eans (one row per barcode, retired
 // codes have enabled = false). The env names override it if RetailPilot
 // ever moves them.
 const barcodeSource = {

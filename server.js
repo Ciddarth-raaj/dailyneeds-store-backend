@@ -1661,20 +1661,10 @@ class Server {
     // barcode copy; the item master and RetailPilot are read-only here.
     this.expiryLogRepo = require("./repository/expiry_log")(this.mysql.connection);
     this.expiryLogUsecase = require("./usecase/expiry_log")(this.expiryLogRepo, require("./config/expiry_log"));
-    // article_eans lives in runway (masterhub reads it from there): try
-    // runway first, then masterhub, whichever our key may read.
+    // Barcodes: runway's article_eans, read with the same client as the
+    // daily stock sync.
     this.expiryBarcodeSync = require("./usecase/expiry_barcode_sync")(
-      [
-        { name: "runway", client: retailPilotSpectra },
-        {
-          name: "masterhub",
-          client: require("./services/retailpilot_spectra")({
-            ...require("./config/retailpilot"),
-            baseUrl: require("./config/retailpilot").masterhubBaseUrl,
-            product: require("./config/retailpilot").masterhubProduct,
-          }),
-        },
-      ],
+      [{ name: "runway", client: retailPilotSpectra }],
       this.expiryLogRepo,
       require("./config/expiry_log").barcodeSource
     );

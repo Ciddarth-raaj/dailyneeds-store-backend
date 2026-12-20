@@ -2,7 +2,7 @@ const logger = require("../utils/logger");
 const E = require("../utils/expiry_log");
 
 /**
- * Daily copy of RetailPilot's article barcodes (masterhub) into the local
+ * Daily copy of RetailPilot's article barcodes (runway article_eans) into the local
  * expiry_barcode table, so a scan is one indexed lookup and still works
  * when RetailPilot is slow or down. Read from RetailPilot, written only to
  * expiry_barcode: never to the item master or the RetailPilot sync tables.
@@ -13,12 +13,12 @@ const MIN_MATCH = 0.5;
 class ExpiryBarcodeSync {
   /**
    * @param clients RetailPilot SPECTRA clients to read from, in order, as
-   *   [{ name, client }] (or one client). article_eans lives in runway and
-   *   masterhub reads it from there, so runway comes first; a client whose
-   *   key may not read the table (whitelist_violation) is skipped.
+   *   [{ name, client }] (or one client). Production passes runway only,
+   *   where article_eans lives; a client whose key may not read the table
+   *   (whitelist_violation) is skipped.
    */
   constructor(clients, repo, source) {
-    this.clients = (Array.isArray(clients) ? clients : [{ name: "masterhub", client: clients }]).filter(
+    this.clients = (Array.isArray(clients) ? clients : [{ name: "runway", client: clients }]).filter(
       (c) => c && c.client
     );
     this.repo = repo;
