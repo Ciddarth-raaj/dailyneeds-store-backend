@@ -1661,6 +1661,11 @@ class Server {
     // barcode copy; the item master and RetailPilot are read-only here.
     this.expiryLogRepo = require("./repository/expiry_log")(this.mysql.connection);
     this.expiryLogUsecase = require("./usecase/expiry_log")(this.expiryLogRepo, require("./config/expiry_log"));
+    // Shelf life capture (routes/shelf_life.js): finds items the same way.
+    this.shelfLifeUsecase = require("./usecase/shelf_life")(
+      require("./repository/shelf_life")(this.mysql.connection),
+      this.expiryLogUsecase
+    );
     // Barcodes: runway's article_eans, read with the same client as the
     // daily stock sync.
     this.expiryBarcodeSync = require("./usecase/expiry_barcode_sync")(
@@ -2605,6 +2610,10 @@ class Server {
         barcodeSync: this.expiryBarcodeSync,
         nearExpiryDays: require("./config/expiry_log").nearExpiryDays,
       }).getRouter()
+    );
+    app.use(
+      "/shelf-life",
+      require("./routes/shelf_life")({ usecase: this.shelfLifeUsecase, permissions: this.permissions }).getRouter()
     );
     app.use("/sales-report", salesDashboardRouter.getRouter());
     app.use("/business-dashboard", businessDashboardRouter.getRouter());
