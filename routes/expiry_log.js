@@ -72,10 +72,16 @@ class ExpiryLogRoutes {
     };
     const allStores = (req) => permissions.has(req, ALL_STORES);
 
-    /** The outlet this caller acts for. */
+    const isAdmin = (req) => Number(req.decoded && req.decoded.user_type) === permissions.ADMIN_USER_TYPE;
+
+    /**
+     * The outlet this caller logs for. Staff always log for the outlet on
+     * their login, even with all_stores (that grant lets them see other
+     * outlets' logs, not record stock there); only administrators choose.
+     */
     const actingOutlet = async (req, requested) => {
       const want = requested == null || requested === "" ? null : Number(requested);
-      if (await allStores(req)) {
+      if (isAdmin(req)) {
         const o = want || ownOutlet(req);
         if (!o) throw Object.assign(new Error("Choose the outlet"), { status: 400 });
         return o;
@@ -109,6 +115,8 @@ class ExpiryLogRoutes {
         near_expiry_days: this.deps.nearExpiryDays,
         outlet_id: ownOutlet(req),
         all_stores: await allStores(req),
+        // Capture screen: only administrators pick the outlet.
+        choose_outlet: isAdmin(req),
         can_add: await permissions.has(req, "add_expiry_log"),
         can_manage: await permissions.has(req, "manage_expiry_log"),
         statuses: E.STATUSES,

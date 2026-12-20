@@ -11,6 +11,14 @@ const logger = require("../utils/logger");
  * until 5:30 in the morning.
  */
 
+// The live master tables are not all keyed the way the migrations say (an
+// old brands table had no primary key), so a plain join can repeat a row
+// once per copy of the key. These forms give at most one row per key.
+const ONE_BRAND = `(SELECT brand_id, MIN(brand_name) AS brand_name FROM brands GROUP BY brand_id)`;
+const ONE_SUPPLIER = `(SELECT cid, MIN(mdm_dist_name) AS mdm_dist_name FROM product_distributor_master GROUP BY cid)`;
+const outletName = (col) => `(SELECT MIN(outlet_name) FROM outlets WHERE outlet_id = ${col})`;
+const employeeName = (col) => `(SELECT MIN(employee_name) FROM new_employee WHERE employee_id = ${col})`;
+
 const ITEM_SELECT = `
   p.product_id, p.de_name, p.de_display_name, p.measure, p.measure_in,
   b.brand_name, pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name,
@@ -18,8 +26,8 @@ const ITEM_SELECT = `
 
 const ITEM_FROM = `
   FROM product_table p
-  LEFT JOIN brands b ON b.brand_id = p.brand_id
-  LEFT JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id`;
+  LEFT JOIN ${ONE_BRAND} b ON b.brand_id = p.brand_id
+  LEFT JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id`;
 
 // Latest batch MRP: this outlet's first, else any outlet's.
 const MASTER_MRP = `(SELECT bd.mrp FROM offers_v3_batch_data bd
@@ -27,14 +35,14 @@ const MASTER_MRP = `(SELECT bd.mrp FROM offers_v3_batch_data bd
      ORDER BY (bd.outlet_id = e.outlet_id) DESC, bd.price_uploaded_at DESC LIMIT 1)`;
 
 const LOG_SELECT = `
-  e.id, e.outlet_id, e.outlet_code, o.outlet_name, e.item_code, e.item_name,
+  e.id, e.outlet_id, e.outlet_code, ${outletName("e.outlet_id")} AS outlet_name, e.item_code, e.item_name,
   e.capture_mode, e.match_source, e.scanned_barcode, e.mrp,
   DATE_FORMAT(e.mfg_date, '%Y-%m-%d') AS mfg_date,
   DATE_FORMAT(e.expiry_date, '%Y-%m-%d') AS expiry_date,
   e.date_precision, e.shelf_life_days, e.batch_no, e.qty, e.status,
   e.photo_front_url, e.photo_label_url,
-  e.created_by, ce.employee_name AS created_by_name,
-  e.updated_by, ue.employee_name AS updated_by_name,
+  e.created_by, ${employeeName("e.created_by")} AS created_by_name,
+  e.updated_by, ${employeeName("e.updated_by")} AS updated_by_name,
   DATE_FORMAT(e.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
   DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at,
   b.brand_name, pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name,
@@ -44,12 +52,9 @@ const LOG_SELECT = `
 
 const LOG_FROM = `
   FROM expiry_log e
-  LEFT JOIN outlets o ON o.outlet_id = e.outlet_id
   LEFT JOIN product_table p ON p.product_id = e.item_code
-  LEFT JOIN brands b ON b.brand_id = p.brand_id
-  LEFT JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
-  LEFT JOIN new_employee ce ON ce.employee_id = e.created_by
-  LEFT JOIN new_employee ue ON ue.employee_id = e.updated_by`;
+  LEFT JOIN ${ONE_BRAND} b ON b.brand_id = p.brand_id
+  LEFT JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id`;
 
 const escapeLike = (t) => t.replace(/[\\%_]/g, (c) => `\\${c}`);
 const marks = (n) => new Array(n).fill("?").join(", ");
@@ -78,6 +83,34 @@ class ExpiryLogRepository {
     });
   }
 
+  /**
+   * Run fn while holding a MySQL named lock, so two saves of the same entry
+   * (a double tap, a retried request, two phones) cannot both pass the
+   * duplicate check and insert. The lock is per connection: it is taken and
+   * released on one pooled connection; fn's own queries may use any.
+   */
+  async withLock(name, fn, timeoutSeconds = 10) {
+    if (typeof this.db.getConnection !== "function") return fn();
+    const conn = await new Promise((resolve, reject) =>
+      this.db.getConnection((err, c) => (err ? reject(err) : resolve(c)))
+    );
+    const q = (sql, params) =>
+      new Promise((resolve, reject) => conn.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
+    try {
+      const got = await q("SELECT GET_LOCK(?, ?) AS ok", [name, timeoutSeconds]);
+      if (!got[0] || Number(got[0].ok) !== 1) {
+        throw Object.assign(new Error("Another save of this item is in progress. Try again."), { status: 409 });
+      }
+      try {
+        return await fn();
+      } finally {
+        await q("SELECT RELEASE_LOCK(?)", [name]).catch(() => {});
+      }
+    } finally {
+      conn.release();
+    }
+  }
+
   async getOutlet(outletId) {
     const rows = await this._query(
       `SELECT outlet_id, outlet_code, outlet_name FROM outlets WHERE outlet_id = ?`,
@@ -103,8 +136,8 @@ class ExpiryLogRepository {
       `SELECT DISTINCT ${ITEM_SELECT}, x.barcode
        FROM expiry_barcode x
        JOIN product_table p ON p.product_id = x.product_id
-       LEFT JOIN brands b ON b.brand_id = p.brand_id
-       LEFT JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
+       LEFT JOIN ${ONE_BRAND} b ON b.brand_id = p.brand_id
+       LEFT JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id
        WHERE x.barcode IN (${marks(codes.length)})
        ORDER BY p.product_id`,
       codes,
@@ -126,7 +159,7 @@ class ExpiryLogRepository {
       `SELECT c.product_id FROM (
          SELECT p.product_id, (${score}) AS score, (p.retailpilot_article_id IS NOT NULL) AS is_live
          FROM product_table p
-         LEFT JOIN brands b ON b.brand_id = p.brand_id
+         LEFT JOIN ${ONE_BRAND} b ON b.brand_id = p.brand_id
        ) c
        WHERE c.score > 0
        ORDER BY c.score DESC, c.is_live DESC, c.product_id DESC
@@ -283,7 +316,7 @@ class ExpiryLogRepository {
       `SELECT DISTINCT pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name
        FROM expiry_log e
        JOIN product_table p ON p.product_id = e.item_code
-       JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
+       JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id
        ORDER BY pdm.mdm_dist_name`,
       [],
       "LIST_SUPPLIERS"
@@ -327,3 +360,4 @@ class ExpiryLogRepository {
 }
 
 module.exports = (db) => new ExpiryLogRepository(db);
+module.exports.SAFE_JOINS = { ONE_BRAND, ONE_SUPPLIER, outletName, employeeName };

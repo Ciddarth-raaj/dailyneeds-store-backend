@@ -107,29 +107,34 @@ class ExpiryLogUsecase {
     };
 
     const today = this.today();
-    const dup = await this.repo.findOpenDuplicate(row, today);
-    if (dup) {
-      if (!body.on_duplicate) return { duplicate: dup };
-      if (Number(body.duplicate_id) !== Number(dup.id)) {
-        // The entry changed between the warning and the answer: ask again.
-        return { duplicate: dup };
+    // One save at a time per outlet + item + expiry: the check and the
+    // insert must not interleave with another save of the same entry.
+    const lockName = `expiry_log:${row.outlet_id}:${row.item_code != null ? row.item_code : row.item_name.toLowerCase()}:${row.expiry_date || "none"}`.slice(0, 64);
+    const locked = typeof this.repo.withLock === "function" ? this.repo.withLock.bind(this.repo) : (_n, fn) => fn();
+    return locked(lockName, async () => {
+      const dup = await this.repo.findOpenDuplicate(row, today);
+      if (dup) {
+        if (!body.on_duplicate) return { duplicate: dup };
+        if (Number(body.duplicate_id) !== Number(dup.id)) {
+          // The entry changed between the warning and the answer: ask again.
+          return { duplicate: dup };
+        }
+        const change =
+          body.on_duplicate === "add"
+            ? { addQty: row.qty }
+            : {
+                qty: row.qty,
+                mrp: row.mrp != null ? row.mrp : undefined,
+                mfg_date: row.mfg_date,
+                date_precision: row.date_precision,
+                batch_no: row.batch_no || undefined,
+              };
+        await this.repo.update(dup.id, change, employeeId);
+        return { entry: await this.repo.getById(dup.id, today), merged: body.on_duplicate };
       }
-      const change =
-        body.on_duplicate === "add"
-          ? { addQty: row.qty }
-          : {
-              qty: row.qty,
-              mrp: row.mrp != null ? row.mrp : undefined,
-              mfg_date: row.mfg_date,
-              date_precision: row.date_precision,
-              batch_no: row.batch_no || undefined,
-            };
-      await this.repo.update(dup.id, change, employeeId);
-      return { entry: await this.repo.getById(dup.id, today), merged: body.on_duplicate };
-    }
-
-    const id = await this.repo.insert(row);
-    return { entry: await this.repo.getById(id, today) };
+      const id = await this.repo.insert(row);
+      return { entry: await this.repo.getById(id, today) };
+    });
   }
 
   get(id) {

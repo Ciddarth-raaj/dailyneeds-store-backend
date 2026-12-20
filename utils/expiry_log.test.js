@@ -236,8 +236,10 @@ describe("routes: permissions and outlet scoping", () => {
     viewer: ["view_expiry_log"],
     buyer: ["view_expiry_log", "add_expiry_log", "manage_expiry_log"],
     admin: ["view_expiry_log", "add_expiry_log", "manage_expiry_log", "all_stores"],
+    manager: ["view_expiry_log", "add_expiry_log", "all_stores"],
   };
   const permissions = {
+    ADMIN_USER_TYPE: 2,
     has: async (req, ...keys) => keys.every((k) => grants[req.decoded.role].includes(k)),
     require: (key) => (req, res, next) =>
       grants[req.decoded.role].includes(key) ? next() : res.status(403).json({ code: 403 }),
@@ -246,7 +248,7 @@ describe("routes: permissions and outlet scoping", () => {
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => {
-      req.decoded = { role: req.headers["x-role"], store_id: Number(req.headers["x-store"]), employee_id: 50 };
+      req.decoded = { role: req.headers["x-role"], user_type: req.headers["x-role"] === "admin" ? 2 : 1, store_id: Number(req.headers["x-store"]), employee_id: 50 };
       next();
     });
     const sync = { run: async () => ({ code: 200, barcodes: 0 }) };
@@ -274,9 +276,14 @@ describe("routes: permissions and outlet scoping", () => {
     const other = await call("POST", "/", "staff", 3, { ...entry, outlet_id: 4 });
     assert.equal(other.status, 403);
   });
-  it("all_stores may log for another outlet", async () => {
+  it("only administrators log for another outlet; all_stores staff stay on their own", async () => {
     const r = await call("POST", "/", "admin", 3, { ...entry, outlet_id: 4 });
     assert.equal(r.body.data.entry.outlet_id, 4);
+    assert.equal((await call("POST", "/", "manager", 3, { ...entry, expiry: "2027-02-10", outlet_id: 4 })).status, 403);
+    const own = await call("POST", "/", "manager", 3, { ...entry, expiry: "2027-02-10" });
+    assert.equal(own.body.data.entry.outlet_id, 3);
+    assert.equal((await call("GET", "/config", "manager", 3)).body.data.choose_outlet, false);
+    assert.equal((await call("GET", "/config", "admin", 3)).body.data.choose_outlet, true);
   });
   it("view only cannot save; validation errors are 400", async () => {
     assert.equal((await call("POST", "/", "viewer", 3, entry)).status, 403);

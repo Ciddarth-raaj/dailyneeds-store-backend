@@ -1,4 +1,5 @@
 const logger = require("../utils/logger");
+const { ONE_BRAND, ONE_SUPPLIER, outletName, employeeName } = require("./expiry_log").SAFE_JOINS;
 
 /**
  * Item shelf life (one current value per item). Reads the item master;
@@ -9,9 +10,9 @@ const SELECT = `
   s.source, s.shelf_life_value, s.shelf_life_unit, s.shelf_life_days, s.date_precision,
   DATE_FORMAT(s.mfg_date, '%Y-%m-%d') AS mfg_date,
   DATE_FORMAT(s.expiry_date, '%Y-%m-%d') AS expiry_date,
-  s.outlet_id, o.outlet_name,
-  s.created_by, ce.employee_name AS created_by_name,
-  s.updated_by, ue.employee_name AS updated_by_name,
+  s.outlet_id, ${outletName("s.outlet_id")} AS outlet_name,
+  s.created_by, ${employeeName("s.created_by")} AS created_by_name,
+  s.updated_by, ${employeeName("s.updated_by")} AS updated_by_name,
   DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
   DATE_FORMAT(s.updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at,
   b.brand_name, pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name`;
@@ -19,11 +20,8 @@ const SELECT = `
 const FROM = `
   FROM item_shelf_life s
   LEFT JOIN product_table p ON p.product_id = s.item_code
-  LEFT JOIN brands b ON b.brand_id = p.brand_id
-  LEFT JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
-  LEFT JOIN outlets o ON o.outlet_id = s.outlet_id
-  LEFT JOIN new_employee ce ON ce.employee_id = s.created_by
-  LEFT JOIN new_employee ue ON ue.employee_id = s.updated_by`;
+  LEFT JOIN ${ONE_BRAND} b ON b.brand_id = p.brand_id
+  LEFT JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id`;
 
 const escapeLike = (t) => t.replace(/[\\%_]/g, (c) => `\\${c}`);
 
@@ -128,7 +126,7 @@ class ShelfLifeRepository {
       `SELECT DISTINCT pdm.cid AS supplier_code, pdm.mdm_dist_name AS supplier_name
        FROM item_shelf_life s
        JOIN product_table p ON p.product_id = s.item_code
-       JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
+       JOIN ${ONE_SUPPLIER} pdm ON pdm.cid = p.distributor_id
        ORDER BY pdm.mdm_dist_name`,
       [],
       "LIST_SUPPLIERS"
