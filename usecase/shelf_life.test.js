@@ -107,11 +107,12 @@ describe("shelf life", () => {
 describe("shelf life routes", () => {
   let server;
   let base;
-  const grants = { viewer: ["view_shelf_life"], staff: ["view_shelf_life", "add_shelf_life"] };
+  const grants = { viewer: ["view_shelf_life"], staff: ["view_shelf_life", "add_shelf_life"], capturer: ["add_shelf_life"] };
   const permissions = {
-    has: async (req, ...keys) => keys.every((k) => (grants[req.decoded.role] || []).includes(k)),
-    require: (key) => (req, res, next) =>
-      (grants[req.decoded.role] || []).includes(key) ? next() : res.status(403).json({ code: 403 }),
+    has: async (req, ...keys) => keys.some((k) => (grants[req.decoded.role] || []).includes(k)),
+    // Like middlewares/permissions.js: any one of the keys.
+    require: (...keys) => (req, res, next) =>
+      keys.some((k) => (grants[req.decoded.role] || []).includes(k)) ? next() : res.status(403).json({ code: 403 }),
   };
   before(async () => {
     const app = express();
@@ -143,6 +144,13 @@ describe("shelf life routes", () => {
     assert.equal((await call("GET", "/", "viewer")).body.data.length, 1);
     assert.equal((await call("PATCH", "/1", "viewer", { value: 3, unit: "months" })).status, 403);
     assert.equal((await call("PATCH", "/1", "staff", { value: 3, unit: "months" })).body.data.shelf_life_days, 90);
+  });
+
+  it("capture-only role can load /config (and capture), but not the list", async () => {
+    const c = await call("GET", "/config", "capturer");
+    assert.equal(c.status, 200);
+    assert.equal(c.body.data.can_add, true);
+    assert.equal((await call("GET", "/", "capturer")).status, 403);
   });
 
   it("read-photo: capture permission only; off (503) without a key; photo_enabled in config", async () => {

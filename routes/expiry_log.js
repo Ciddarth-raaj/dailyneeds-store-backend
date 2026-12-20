@@ -64,7 +64,7 @@ class ExpiryLogRoutes {
   init() {
     const { usecase: U, permissions, barcodeSync } = this.deps;
     const router = this.router;
-    const need = (key) => permissions.require(key);
+    const need = (...keys) => permissions.require(...keys);
     const employeeId = (req) =>
       (req.auth && req.auth.employeeId) || (req.decoded && req.decoded.employee_id) || null;
     const ownOutlet = (req) => {
@@ -111,7 +111,9 @@ class ExpiryLogRoutes {
     /** Settings and who the caller is, for the screens. */
     router.get(
       "/config",
-      need("view_expiry_log"),
+      // The capture page needs this too: a capture-only role (add_expiry_log without
+      // view_expiry_log) must still load it.
+      need("view_expiry_log", "add_expiry_log"),
       handle(async (req) => ({
         near_expiry_days: this.deps.nearExpiryDays,
         outlet_id: ownOutlet(req),

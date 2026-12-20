@@ -237,12 +237,14 @@ describe("routes: permissions and outlet scoping", () => {
     buyer: ["view_expiry_log", "add_expiry_log", "manage_expiry_log"],
     admin: ["view_expiry_log", "add_expiry_log", "manage_expiry_log", "all_stores"],
     manager: ["view_expiry_log", "add_expiry_log", "all_stores"],
+    capturer: ["add_expiry_log"],
   };
   const permissions = {
     ADMIN_USER_TYPE: 2,
-    has: async (req, ...keys) => keys.every((k) => grants[req.decoded.role].includes(k)),
-    require: (key) => (req, res, next) =>
-      grants[req.decoded.role].includes(key) ? next() : res.status(403).json({ code: 403 }),
+    has: async (req, ...keys) => keys.some((k) => grants[req.decoded.role].includes(k)),
+    // Like middlewares/permissions.js: any one of the keys.
+    require: (...keys) => (req, res, next) =>
+      keys.some((k) => grants[req.decoded.role].includes(k)) ? next() : res.status(403).json({ code: 403 }),
   };
   before(async () => {
     const app = express();
@@ -305,6 +307,13 @@ describe("routes: permissions and outlet scoping", () => {
     assert.equal(b.body.data.status, "markdown");
     assert.equal((await call("PATCH", `/${at4.id}`, "buyer", 3, { status: "gone" })).status, 400);
   });
+  it("capture-only role can load /config for the capture page, not the log", async () => {
+    const c = await call("GET", "/config", "capturer", 3);
+    assert.equal(c.status, 200);
+    assert.equal(c.body.data.can_add, true);
+    assert.equal((await call("GET", "/", "capturer", 3)).status, 403);
+  });
+
   it("the barcode sync is for manage_expiry_log only", async () => {
     assert.equal((await call("POST", "/barcode-sync", "staff", 3)).status, 403);
     assert.equal((await call("POST", "/barcode-sync", "buyer", 3)).status, 200);

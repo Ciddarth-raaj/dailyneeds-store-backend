@@ -64,7 +64,7 @@ class ShelfLifeRoutes {
   init() {
     const { usecase: U, permissions } = this.deps;
     const router = this.router;
-    const need = (key) => permissions.require(key);
+    const need = (...keys) => permissions.require(...keys);
     const employeeId = (req) =>
       (req.auth && req.auth.employeeId) || (req.decoded && req.decoded.employee_id) || null;
     const ownOutlet = (req) => {
@@ -88,7 +88,9 @@ class ShelfLifeRoutes {
 
     router.get(
       "/config",
-      need("view_shelf_life"),
+      // The capture page needs this too: a capture-only role (add_shelf_life without
+      // view_shelf_life) must still load it.
+      need("view_shelf_life", "add_shelf_life"),
       handle(async (req) => ({
         outlet_id: ownOutlet(req),
         can_add: await permissions.has(req, "add_shelf_life"),
