@@ -283,6 +283,12 @@ const unProtectedRoutes = {
   // B1: any authenticated user still reaches them, exactly as before, so an
   // authentication regression cannot be confused with an authorisation one.
   // Permission checks land in B2; sensitive-field filtering in B3.
+
+  // Google's redirect after the Google Reviews sign-in. It carries no token of
+  // ours; a one-time, 10-minute `state` protects it (usecase/google_reviews.js).
+  "/google-reviews/oauth/callback": {
+    methods: { get: true },
+  },
 };
 
 

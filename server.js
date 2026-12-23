@@ -452,6 +452,10 @@ class Server {
     this.paymentAdviceRepo = require("./repository/payment_advice")(
       this.mysql.connection
     );
+    // Google Reviews (docs/google-reviews.md).
+    this.googleReviewsRepo = require("./repository/google_reviews")(
+      this.mysql.connection
+    );
     this.lrFollowupRepo = require("./repository/lr_followup")(
       this.mysql.connection
     );
@@ -1537,6 +1541,13 @@ class Server {
           }),
       }
     );
+    this.googleReviewsUsecase = require("./usecase/google_reviews")(
+      this.googleReviewsRepo,
+      {
+        google: require("./services/google_business_client").createGoogleBusiness(),
+        drafter: require("./services/google_review_drafter").createDrafter(),
+      }
+    );
     this.lrFollowupUsecase = require("./usecase/lr_followup")(
       this.lrFollowupRepo,
       this.transporterMasterUsecase
@@ -2580,6 +2591,14 @@ class Server {
       "/payment-advice",
       require("./routes/payment_advice")(this.paymentAdviceUsecase, this.permissions).getRouter()
     );
+    app.use(
+      "/google-reviews",
+      require("./routes/google_reviews")({
+        usecase: this.googleReviewsUsecase,
+        permissions: this.permissions,
+        branchRepo: this.employeeBranchRepo,
+      }).getRouter()
+    );
     app.use("/lr-followup/manual", lrFollowupManualRouter.getRouter());
     app.use("/lr-followup", lrFollowupRouter.getRouter());
     app.use("/transporter-master", transporterMasterRouter.getRouter());
@@ -2856,6 +2875,37 @@ class Server {
         await this.ticketUsecase.runRecurringTaskGeneration();
       }
     );
+
+    // GOOGLE REVIEWS. Hourly: what changed. 4:40 AM: every review, which is
+    // what keeps the cache fresh and finds deleted ones. Both only with
+    // GOOGLE_REVIEWS_SYNC_ENABLED=true. Neither ever posts a reply.
+    if (require("./constants/google_reviews").config().syncEnabled) {
+      this.cronService.register(
+        "google_reviews_sync",
+        "7 * * * *",
+        async () => {
+          await this.googleReviewsUsecase.sync();
+        },
+        { preventOverlap: true }
+      );
+      this.cronService.register(
+        "google_reviews_full_sync",
+        "40 4 * * *",
+        async () => {
+          await this.googleReviewsUsecase.sync({ full: true, wait: true });
+        },
+        { preventOverlap: true }
+      );
+    }
+    // Always on: Google's 30-day storage limit holds with the sync off or the
+    // connection broken; and a post Google never confirmed is looked up (read
+    // only), never sent again.
+    this.cronService.register("google_reviews_cache_purge", "20 4 * * *", async () => {
+      await this.googleReviewsUsecase.purge();
+    });
+    this.cronService.register("google_reviews_confirm_posting", "*/5 * * * *", async () => {
+      await this.googleReviewsUsecase.recoverPosting();
+    });
 
     // 9AM everyday - nudge each chat about work that is past its due date.
     const OVERDUE_REMINDER_CRON = "0 9 * * *";

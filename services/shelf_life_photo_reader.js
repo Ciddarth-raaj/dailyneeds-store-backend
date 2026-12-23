@@ -230,4 +230,4 @@ async function readDatePanel({ image, mediaType, today }, client = getClient()) 
   return { ...base, reading: cleanReading(raw) };
 }
 
-module.exports = { netQty, MODEL, RATES, SCHEMA, isConfigured, readDatePanel, cleanDate, cleanReading, toForm, costUsd };
+module.exports = { httpClient, netQty, MODEL, RATES, SCHEMA, isConfigured, readDatePanel, cleanDate, cleanReading, toForm, costUsd };
