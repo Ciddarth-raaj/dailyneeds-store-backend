@@ -47,14 +47,28 @@ Examples of the tone:
 "Dear Siva, thank you for sharing this price comparison. We appreciate you taking the time to give us clear, honest feedback."
 "Thank you for shopping with us, Ramesh! See you again soon."`;
 
+const BENEFIT = "\\b(discount|coupon|voucher|cashback|(?<!\\bfeel )free|replacement|exchange|lower|price cut)\\b";
+const WILL = "(\\b(will|shall|can|going to)\\b|['’]ll\\b)";
+
 /** Things a reply must never say, in English, Tamil and Tamil in English letters. */
 const FORBIDDEN = [
   ["LINK", /https?:|www\.|\b[a-z0-9-]+\.(com|in|co|org|net|io|me|ly)\b|\S+@\S+\.\S+/i],
   ["MARKUP", /[<>{}]|```/],
   ["REFUND", /\brefund|money back|\breimburs|\bcompensat|ரீஃபண்ட்|ரீபண்ட்|பணத்தை? திரு(ப்|ம்)|panam thirup/i],
+  // Giving something, or changing a price or a pack. Only mentioning a discount
+  // ("so we can check the discount") or "feel free" is not a promise.
   [
     "PROMISE",
-    /\b(will|shall|can|we'll|going to|offer|give|get|issue|arrange)\b[^.!?]{0,50}\b(discount|coupon|voucher|cashback|free|replace(ment)?|exchange|lower|reduce|price cut)\b|தள்ளுபடி (தரு|வழங்கு|கொடு)|discount (tharu|kudu)/i,
+    new RegExp(
+      [
+        `\\b(give|giving|offer|offering|get|receive|provide|issue|arrange|send|apply)\\b[^.!?]{0,50}${BENEFIT}`,
+        `${WILL}[^.!?]{0,30}\\b(be|have an?|make it)\\b[^.!?]{0,30}${BENEFIT}`,
+        `${WILL}[^.!?]{0,50}\\b(replace|exchange|lower|reduce)\\b`,
+        `${WILL} (\\w+ )?discount (you|it|this|that|the)`,
+        "தள்ளுபடி (தரு|வழங்கு|கொடு)|discount (tharu|kudu)",
+      ].join("|"),
+      "i"
+    ),
   ],
   [
     "STAFF_ACTION",
