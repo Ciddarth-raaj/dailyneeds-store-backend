@@ -1,0 +1,80 @@
+# TEMPORARY, read-only: find the sender of a retired feed.
+# Reads logs and process/memory state. Changes nothing on the server.
+name: TMP Read Server Logs
+
+"on":
+  push:
+    branches:
+      - claude/cool-johnson-o1yq9j
+    paths:
+      - .github/workflows/tmp-read-server-logs.yml
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read logs
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/k && chmod 600 ~/.ssh/k
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'R'
+          mask() { sed -E -e 's/((password|passwd|token|secret|api[_-]?key|authorization|user)["'"'"' ]*[:=] *)[^ ,}]+/\1<hidden>/Ig' -e 's/(-p)[^ ]+/\1<hidden>/g' -e 's#://[^/@ ]+@#://<hidden>@#g' | cut -c1-300; }
+          echo "== who am i"; id -un; ls /home
+          echo "== own ips"; hostname -I
+          echo "== senders today (ip, status, agent)"
+          sudo -n cat /var/log/nginx/access.log | grep "gofrugal-synker" | awk -F'"' '{split($1,a," ");split($3,s," ");print a[1],s[1],$2,"|",$6}' | sort | uniq -c | sort -rn | head -20
+          echo "== recent times"; sudo -n cat /var/log/nginx/access.log | grep "gofrugal-synker" | awk '{print substr($4,2,17),$9}' | uniq -c | tail -40
+          echo "== crontabs mentioning gofrugal/delium"
+          for u in $(cut -d: -f1 /etc/passwd); do sudo -n crontab -l -u "$u" 2>/dev/null | grep -niE "gofrugal|delium|synker" | sed "s/^/$u: /"; done | mask
+          sudo -n grep -rniE "gofrugal|delium|synker" /etc/crontab /etc/cron.* 2>/dev/null | mask
+          echo "== timers/services/processes"
+          systemctl list-timers --all --no-pager 2>/dev/null | head -20
+          sudo -n grep -rlniE "gofrugal|delium" /etc/systemd/system 2>/dev/null
+          ps -eo user,pid,ppid,etime,args | grep -iE "gofrugal|delium|synker" | grep -v grep | mask
+          echo "== files calling the endpoint"
+          timeout 40 sudo -n grep -rlI --include=*.sh --include=*.js --include=*.py --include=*.json --include=*.php --exclude-dir=node_modules --exclude-dir=.git "gofrugal-synker" /home /opt /srv 2>/dev/null | head -30
+          echo "== env toggle"; grep -E "^GOFRUGAL_FEEDS_BLOCKED" ~/dailyneeds-store-backend/.env || echo unset
+          R
+          # This repository is public: only encrypted output may reach this log.
+          cat > cert.pem <<'C'
+          -----BEGIN CERTIFICATE-----
+          MIID/TCCAmWgAwIBAgIUdFmiNFNxoBBjxTNrOpYGmvFXTfEwDQYJKoZIhvcNAQEL
+          BQAwDjEMMAoGA1UEAwwDdG1wMB4XDTI2MTIyNDA4MzkyN1oXDTI2MTIyNjA4Mzky
+          N1owDjEMMAoGA1UEAwwDdG1wMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKC
+          AYEAscD1FTvaOJpzejEO1hVH+ch5lpHqvY7ju3v+Gp0+ZkgSt218/E5Xu8At1Ecw
+          fdr0hr9JMlPiOfhbuaJC1IBFYC0ZiyhA0CiceEYOhMgL/UxKeonwfcnWQxbMe312
+          8+gTtbwsDA9bcsS1a5Z4AsMQqO87oLpEFhZ/DFTu1hVoJ2Nm6+WzG2H7UImcVRAE
+          jb+ES3qSVGJ1a5Nbo2ZhqSLzWMq+Kp1EynljS2LAuAvDvspvpIE3mTg306+gyRP+
+          lUhuU+XPlB59R0SCkkD0SmSjzxrfsR86FpyVl9uG8RNgMuXGH/ThVPknGbhwBXH9
+          Pujqwlr86vmWn1JbRYkbt7yxf81cHVRYTRgqYwjsaqYzso+commj4aGkf3LdAkvW
+          ++SiYWkpCl1wteowKuveJWjSsrzKweIILeYg9VjbnTSl8hPUh0+UeiWOtwsnKELg
+          230koMsUI3tsP7IDFgylgrTe32REw99rhVeypLLUUva973bfVNucTNnd85KQw7Zi
+          OV4TAgMBAAGjUzBRMB0GA1UdDgQWBBTAKi/926MuREorw34X4Q/PH+Jq/zAfBgNV
+          HSMEGDAWgBTAKi/926MuREorw34X4Q/PH+Jq/zAPBgNVHRMBAf8EBTADAQH/MA0G
+          CSqGSIb3DQEBCwUAA4IBgQBoo2HMbKwFgKvIs9kSCbsQzsU7wXDJNhsTq0k0pdpc
+          B4Ic4TS9TuGeYpN9jeuhidp/J7WxWuFSu2xr3z5nFHwOXAHOZWlPMy0HEipl5hTB
+          yWHyg1inr1JR3lN6XrhEB8TWlCo3DLwyo9KrG5DxO9ULyuTbmLUvD8Sk2eaicfXb
+          mIRVTrXMK2YIhH8C8MSfgGQ2kyntVpcU5hVeA6qIJAvyBgumfJZASjEM4bnl03pM
+          rbiVjrhOBPbTnd6P3iORJik4qPYUeTBuyxzhxgvJMx5rMOe8PKul7RLiW8QJpjS3
+          qj9XJ7C464/sc8/DZdVSbt1bOkUSHVKcq5fvQAV0cZ+QYl16DPgRzV7D/hsMwUE7
+          twVcuEpaixejUMHyQPW7oeR48Drq+765130CIxbY4HskdjcT4aHOo2UxH5rfDrgN
+          7j1UM1HIogzMrcZmwO0Kz2Ov/5B2nigbw1+Tn5iB4JsRc+pJfpVBLJFArGc2gBlV
+          JUFInznAi/fs3o5KmfTl2KA=
+          -----END CERTIFICATE-----
+          C
+          rc=0
+          timeout 80 ssh -i ~/.ssh/k -o IdentitiesOnly=yes "${SSH_USER}@${SSH_HOST}" 'bash -l -s' < remote.sh > out.txt 2>&1 || rc=$?
+          echo "ssh exit $rc" >> out.txt
+          gzip -c out.txt | openssl cms -encrypt -binary -aes-256-cbc -outform DER cert.pem | base64 -w 120 > out.b64
+          rm -f out.txt ~/.ssh/k
+          echo BEGIN_ENC; cat out.b64; echo END_ENC
