@@ -1,12 +1,12 @@
 /**
- * GoFrugal is retired: RetailPilot replaced it. Scripts on the server
- * (/home/delium/..., the server's own crontab) still read GoFrugal and push
- * into these endpoints; by the owner's decision every such feed is refused
- * here with 410 and nothing is saved. The refusals still reach the API Sync
- * Log (its middleware runs first), so a script that keeps calling shows up
- * there as a failed run.
+ * GoFrugal is retired for good: RetailPilot replaced it. An outside script
+ * still pushes into these endpoints; by the owner's decision every such feed
+ * is refused here with 410 and nothing is saved. There is no switch to let
+ * them back in, and the /gofrugal-synker routes no longer exist.
  *
- * GOFRUGAL_FEEDS_BLOCKED=false lets them through again (rollback only).
+ * Runs before the body parser, so a refused upload is never read into memory.
+ * The refusals are therefore not in the API Sync Log; nginx's access log has
+ * them.
  */
 // The bulk feeds themselves (POST /purchase/bulk, /product-sales/bulk,
 // /debit-note/bulk, /dead-stock-items/bulk, /item-markupdown/bulk,
@@ -30,16 +30,11 @@ function isRetired(method, path) {
   return RETIRED.some(([rm, rp]) => rm === m && rp === p);
 }
 
-function enabled(env = process.env) {
-  return String(env.GOFRUGAL_FEEDS_BLOCKED ?? "true").toLowerCase() !== "false";
-}
-
-function create(env = process.env) {
-  const on = enabled(env);
+function create() {
   return (req, res, next) => {
-    if (!on || !isRetired(req.method, req.originalUrl || req.url)) return next();
+    if (!isRetired(req.method, req.originalUrl || req.url)) return next();
     res.status(410).json({ code: 410, msg: MSG });
   };
 }
 
-module.exports = { RETIRED, MSG, isRetired, enabled, create };
+module.exports = { RETIRED, MSG, isRetired, create };

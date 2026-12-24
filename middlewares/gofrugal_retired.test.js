@@ -18,7 +18,7 @@ function call(mw, method, url) {
 }
 
 test("every GoFrugal feed is refused with 410 and never reaches its route", () => {
-  const mw = create({});
+  const mw = create();
   for (const [method, p] of RETIRED) {
     const { passed, res } = call(mw, method, p);
     assert.equal(passed, false, p);
@@ -30,7 +30,7 @@ test("every GoFrugal feed is refused with 410 and never reaches its route", () =
 });
 
 test("RetailPilot syncs, reads and the rest still go through", () => {
-  const mw = create({});
+  const mw = create();
   for (const [m, p] of [
     ["POST", "/purchase/retailpilot-sync"],
     ["POST", "/product-distributors/retailpilot-sync"],
@@ -57,16 +57,53 @@ test("the removed bulk feeds are not routed at all", () => {
   }
 });
 
-test("GOFRUGAL_FEEDS_BLOCKED=false lets them through (rollback)", () => {
-  assert.equal(call(create({ GOFRUGAL_FEEDS_BLOCKED: "false" }), "POST", "/gofrugal-synker/sync").passed, true);
+test("no environment switch lets the feeds back in", () => {
+  process.env.GOFRUGAL_FEEDS_BLOCKED = "false";
+  try {
+    assert.equal(call(create(), "POST", "/gofrugal-synker/sync").res.statusCode, 410);
+  } finally {
+    delete process.env.GOFRUGAL_FEEDS_BLOCKED;
+  }
 });
 
-test("wired after the API Sync Log middleware and before the routes; the Delium stock holding cron is gone", () => {
+test("wired before the body parser; the synker route and the Delium stock holding cron are gone", () => {
   const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
-  const logAt = server.indexOf("app.use(this.apiSyncLogger.middleware())");
+  const corsAt = server.indexOf('app.use(require("cors")())');
   const blockAt = server.indexOf('app.use(require("./middlewares/gofrugal_retired").create())');
-  const routeAt = server.indexOf('app.use("/purchase", purchaseRouter.getRouter())');
-  assert.ok(logAt > 0 && blockAt > logAt && routeAt > blockAt);
+  const bodyAt = server.indexOf("bodyParser.json({");
+  assert.ok(corsAt > 0 && blockAt > corsAt && bodyAt > blockAt);
+  assert.doesNotMatch(server, /gofrugal_synker|gofrugal-synker/);
   const synker = fs.readFileSync(path.join(__dirname, "..", "services", "synker.js"), "utf8");
   assert.doesNotMatch(synker, /register\(\s*"stock_holding_report_sync"/);
+});
+
+test("a large refused upload is answered 410 without being parsed, and the connection is reusable", async () => {
+  const express = require("express");
+  const http = require("node:http");
+  const app = express();
+  let parsed = 0;
+  app.use(create());
+  app.use(require("body-parser").json({ limit: "120mb", verify: () => { parsed += 1; } }));
+  app.post("/other", (req, res) => res.json({ n: req.body.n }));
+  const srv = app.listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const post = (url, body) => new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: srv.address().port, path: url, method: "POST", agent,
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+      let s = ""; res.on("data", (d) => { s += d; }); res.on("end", () => resolve({ status: res.statusCode, body: s }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  try {
+    const big = JSON.stringify({ table_name: "t", table_items: ["x".repeat(20 * 1024 * 1024)] });
+    assert.equal((await post("/gofrugal-synker/sync", big)).status, 410);
+    assert.equal(parsed, 0);
+    assert.deepEqual(await post("/other", '{"n":1}'), { status: 200, body: '{"n":1}' });
+    assert.equal(parsed, 1);
+  } finally {
+    agent.destroy();
+    srv.close();
+  }
 });

@@ -106,6 +106,10 @@ class Server {
       next();
     });
 
+    // GoFrugal's retired feeds are refused here, BEFORE the body parser: they
+    // may post up to its 120mb limit, and must cost this process no memory.
+    app.use(require("./middlewares/gofrugal_retired").create());
+
     //Enable request compression
     app.use(compression());
     app.use(
@@ -516,9 +520,6 @@ class Server {
     );
     this.productImageDownloadJobRepo =
       require("./repository/product_image_download_job")(this.mysql.connection);
-    this.gofrugalSynkerRepo = require("./repository/gofrugal_synker")(
-      this.mysqlGofrugal.connection
-    );
     this.purchaseReturnRepo = require("./repository/purchase_return")(
       this.mysql.connection,
       this.mysqlGofrugal.connection
@@ -1584,9 +1585,6 @@ class Server {
     this.stickerTypesUsecase = require("./usecase/sticker_types")(
       this.stickerTypesRepo
     );
-    this.gofrugalSynkerUsecase = require("./usecase/gofrugal_synker")(
-      this.gofrugalSynkerRepo
-    );
     this.purchaseReturnUsecase = require("./usecase/purchase_return")(
       this.purchaseReturnRepo
     );
@@ -1747,10 +1745,6 @@ class Server {
     if (this.apiSyncLogger) {
       app.use(this.apiSyncLogger.middleware());
     }
-
-    // GoFrugal's feeds (server scripts pushing GoFrugal data) are refused,
-    // after the API Sync Log middleware so each refusal is still logged.
-    app.use(require("./middlewares/gofrugal_retired").create());
 
     // Stage 0A: built with the user usecase so a revoked or disabled
     // session stops within the cache window rather than at token expiry.
@@ -2261,9 +2255,6 @@ class Server {
     const productImageLogRouter = require("./routes/product_image_log")(
       this.productImageLogUsecase
     );
-    const gofrugalSynkerRouter = require("./routes/gofrugal_synker")(
-      this.gofrugalSynkerUsecase
-    );
     const purchaseReturnRouter = require("./routes/purchase_return")(
       this.purchaseReturnUsecase
     );
@@ -2605,7 +2596,6 @@ class Server {
     app.use("/telegram-departments", telegramDepartmentsRouter.getRouter());
     app.use("/sticker-types", stickerTypesRouter.getRouter());
     app.use("/product-image-log", productImageLogRouter.getRouter());
-    app.use("/gofrugal-synker", gofrugalSynkerRouter.getRouter());
     app.use("/purchase-return", purchaseReturnRouter.getRouter());
     app.use("/product-distributors", productDistributorsRouter.getRouter());
     app.use("/remarks-master", remarksMasterRouter.getRouter());

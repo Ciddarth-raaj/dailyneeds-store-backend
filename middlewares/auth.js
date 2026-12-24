@@ -274,8 +274,6 @@ const unProtectedRoutes = {
   "/purchase-tally": { methods: { post: true } },
   "/purchase": { methods: { post: true } },
   // "/debit-note-tally": { methods: { post: true } },
-  "/gofrugal-synker/sync": { methods: { post: true } },
-  "/gofrugal-synker/table": { methods: { delete: true } },
   // Stage 0B / B1 (07-09-2026): every HR endpoint - employee, designation,
   // department, shift, outlet, resignation, family, document and salary -
   // was removed from this map. They now require a valid session like any
