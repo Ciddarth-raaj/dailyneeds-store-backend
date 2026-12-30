@@ -231,11 +231,22 @@ class PurchaseUsecase {
       const result = await this.purchaseRepo.updateFlags(purchaseId, flags);
       if (result && result.code === 200 && flags && flags.is_approved !== undefined) {
         await this.purchaseRepo.addAuditLog(purchaseId, flags.is_approved ? "approved" : "unapproved", actor, null);
+        // A fresh approval is of the bill as it now stands; the next sync
+        // reports anything RetailPilot holds differently. A bill in Tally
+        // keeps its flag: approving here does not correct the voucher.
+        if (flags.is_approved) {
+          await this.purchaseRepo.clearRetailPilotChange(purchaseId, { unlessPushed: true });
+        }
       }
       return result;
     } catch (error) {
       throw error;
     }
+  }
+
+  /** Accounts corrected in Tally (or checked) what RetailPilot changed. */
+  resolveRetailPilotChange(purchaseId, fingerprint, actor = null) {
+    return this.purchaseRepo.resolveRetailPilotChange(purchaseId, fingerprint, actor);
   }
 
   deleteTallyResponseForPurchase(purchaseId, actor = null) {

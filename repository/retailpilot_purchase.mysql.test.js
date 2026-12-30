@@ -27,12 +27,13 @@ const MIGRATIONS = [
   "20261205120000-purchase-retailpilot-source",
   "20261205130000-retailpilot-purchase-sync-permission",
   "20261206120000-purchase-audit-log",
+  "20270220120000-purchase-retailpilot-change",
 ];
 
 const BASE_SCHEMA = `
   SET FOREIGN_KEY_CHECKS = 0;
   DROP TABLE IF EXISTS purchase, purchase_internal, purchase_tally_response, gst_tally_purchase,
-    gst_tally_purchase_internal, outlets, all_permissions, permissions, purchase_audit_log;
+    gst_tally_purchase_internal, outlets, all_permissions, permissions, purchase_audit_log, purchase_retailpilot_change;
   SET FOREIGN_KEY_CHECKS = 1;
   CREATE TABLE outlets (outlet_id INT PRIMARY KEY, outlet_name VARCHAR(100), retailpilot_id VARCHAR(50) NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8;
   CREATE TABLE purchase (
@@ -655,9 +656,98 @@ describe("RetailPilot purchase sync, as SQL", { skip: !URL && "RP_TEST_MYSQL is 
     assert.equal((await q("SELECT COUNT(*) n FROM purchase_tally_response WHERE purchase_id = 101"))[0].n, 0);
   });
 
+  // ------------------------------------ changed in RetailPilot after approval
+  const change = async (id) => (await a.purchaseRepo.getById(id)).data.retailpilot_change;
+  const listed = async () => (await a.purchaseRepo.getAll({ retailpilot_changed: true })).data.map((p) => p.mmh_mrc_no);
+
+  it("a pushed bill corrected in RetailPilot is flagged with old and new values; the bill itself stays frozen", async () => {
+    const LATE = rpRow({ invoice_slug: "INV-LATE", mrc_no: 6500, supplier_gstn: "34GGGGG0000G1Z5" });
+    setRows(LATE);
+    await run();
+    const id = (await byslug("INV-LATE")).purchase_id;
+    assert.equal((await approve(id)).code, 200);
+    assert.equal((await a.tallyUsecase.create({
+      MasterID: `${id}-purchase-entry`, VoucherNo: "6500", InvoiceValue: 1050.4, SupplierName: "A Supplier",
+      CostCentre: "\tDaily Needs-Warehouse", GSTIN: "34GGGGG0000G1Z5",
+    })).code, 200);
+    let r = await run();
+    assert.deepEqual(r.changed_after_approval, []);
+    assert.equal((await change(id)), null);
+
+    setRows({ ...LATE, taxable: "900", invoice_amount: "945.00" });
+    const frozen = await byslug("INV-LATE");
+    const dry = await run({ dryRun: true });
+    assert.equal(dry.changed_after_approval.length, 1, "a dry run reports it");
+    assert.equal((await q("SELECT COUNT(*) n FROM purchase_retailpilot_change"))[0].n, 0, "and writes nothing");
+    r = await run();
+    assert.deepEqual([r.approved_untouched, r.changed_after_approval.length], [1, 1]);
+    assert.deepEqual((await change(id)).changes, [
+      { field: "Bill amount", type: "amount", from: 1050.4, to: 945 },
+      { field: "Taxable 5%", type: "amount", from: 1000, to: 900 },
+      { field: "Total GST", type: "amount", from: 50, to: 45 },
+    ]);
+    assert.deepEqual(await byslug("INV-LATE"), frozen);
+    assert.deepEqual(await listed(), ["INV-LATE"]);
+    a.late = { id, LATE };
+  });
+
+  it("the flag stays over repeated syncs, and unlocking and approving again does not clear it: Tally is still wrong", async () => {
+    const { id } = a.late;
+    const rec = async () => (await q("SELECT * FROM purchase_retailpilot_change WHERE purchase_id = ?", [id]))[0];
+    const before = await rec();
+    await run();
+    assert.deepEqual(await rec(), before);
+    await unlock(id);
+    const r = await run();
+    assert.deepEqual([r.updated, r.changed_after_approval.length], [1, 1], "applied in DNDS, still reported for Tally");
+    assert.equal((await approve(id)).code, 200);
+    await run();
+    assert.equal((await change(id)).changes.length, 3);
+  });
+
+  it("Corrected in Tally: refused for an outdated view, then recorded with who did it; only a later change reopens it", async () => {
+    const { id, LATE } = a.late;
+    const stale = (await change(id)).fingerprint;
+    setRows({ ...LATE, taxable: "800", invoice_amount: "840.00" });
+    await run();
+    assert.equal((await a.purchaseUsecase.resolveRetailPilotChange(id, stale, ACCOUNTS)).code, 409);
+    assert.equal((await a.purchaseUsecase.resolveRetailPilotChange(id, (await change(id)).fingerprint, ACCOUNTS)).code, 200);
+    assert.equal(await change(id), null);
+    const log = (await audit(id)).filter((l) => l.action === "retailpilot_change_resolved");
+    assert.equal(log.length, 1);
+    assert.equal(log[0].actor_employee_id, 501);
+    assert.equal(JSON.parse(log[0].detail).changes[0].to, 840);
+
+    let r = await run();
+    assert.deepEqual(r.changed_after_approval, [], "stays done");
+    setRows({ ...LATE, taxable: "700", invoice_amount: "735.00" });
+    r = await run();
+    assert.deepEqual(r.changed_after_approval[0].changes[0], { field: "Bill amount", type: "amount", from: 840, to: 735 });
+    assert.equal((await a.purchaseUsecase.resolveRetailPilotChange(9999, stale, ACCOUNTS)).code, 404);
+  });
+
+  it("an approved bill not in Tally: flagged; unlocked, the sync applies the change and the flag goes", async () => {
+    const NP = rpRow({ invoice_slug: "INV-NOTPUSHED", mrc_no: 6501 });
+    setRows(NP);
+    await run();
+    const id = (await byslug("INV-NOTPUSHED")).purchase_id;
+    await approve(id);
+    setRows({ ...NP, taxable: "900", invoice_amount: "945.00" });
+    await run();
+    assert.equal((await change(id)).changes.length, 3);
+    await unlock(id);
+    assert.equal(await change(id), null, "not shown on an unlocked bill");
+    const r = await run();
+    assert.equal(r.updated, 1);
+    assert.equal((await q("SELECT COUNT(*) n FROM purchase_retailpilot_change WHERE purchase_id = ?", [id]))[0].n, 0);
+    await approve(id);
+    assert.deepEqual((await run()).changed_after_approval, []);
+  });
+
   // -------------------------------------------------------------- rollback
   it("rolling the column migration back after RetailPilot bills exist is refused by MySQL, and loses nothing", async () => {
     const before = await q("SELECT purchase_id, mmh_mrc_no, mmh_mrc_refno FROM purchase ORDER BY purchase_id");
+    await q(sqlFile("20270220120000-purchase-retailpilot-change-down.sql"));
     await q(sqlFile("20261206120000-purchase-audit-log-down.sql"));
     await q(sqlFile("20261205120000-purchase-retailpilot-source-down.sql"));
     await assert.rejects(q(sqlFile("20261204120000-purchase-retailpilot-columns-down.sql")), /Incorrect integer value|Truncated|Data truncated/);

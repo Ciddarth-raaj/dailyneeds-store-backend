@@ -228,6 +228,8 @@ class PurchaseRoutes {
           has_updated: Joi.boolean(),
           is_approved: Joi.boolean(),
           is_pushed: Joi.boolean(),
+          // Approved or pushed bills RetailPilot changed since.
+          retailpilot_changed: Joi.boolean(),
         });
 
         const { error, value } = schema.validate(req.query);
@@ -289,6 +291,24 @@ class PurchaseRoutes {
           req.params.id
         );
         res.json(result);
+      } catch (err) {
+        console.log(err);
+        res.json({ code: 500, msg: err.message });
+      }
+    });
+
+    // Mark what RetailPilot changed after approval as dealt with.
+    // fingerprint: of the change shown, so one made since is not dismissed.
+    router.post("/:id/retailpilot-change/resolve", async (req, res) => {
+      try {
+        const { error, value } = Joi.object({
+          id: Joi.number().integer().positive().required(),
+          fingerprint: Joi.string().length(40).required(),
+        }).validate({ id: Number(req.params.id), fingerprint: (req.body || {}).fingerprint });
+        if (error) {
+          return res.json({ code: 422, msg: error.toString() });
+        }
+        res.json(await this.purchaseUsecase.resolveRetailPilotChange(value.id, value.fingerprint, actorOf(req)));
       } catch (err) {
         console.log(err);
         res.json({ code: 500, msg: err.message });

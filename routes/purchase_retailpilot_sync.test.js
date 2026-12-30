@@ -26,8 +26,10 @@ const permissions = buildPermissions({
 const runs = [];
 const sync = { run: async (opts) => { runs.push(opts); return { code: 200, dry_run: !!opts.dryRun, row_count: 0 }; } };
 const deletes = [];
+const resolves = [];
 const purchaseUsecase = {
   deleteTallyResponseForPurchase: async (id) => { deletes.push(["purchase", id]); return { code: 200, purchase_id: id }; },
+  resolveRetailPilotChange: async (id, fingerprint, actor) => { resolves.push([id, fingerprint, actor]); return { code: 200 }; },
   deleteTallyResponse: async (v) => { deletes.push(["voucher", v]); return { code: 409 }; },
 };
 
@@ -144,4 +146,26 @@ describe("deleting a Tally response", () => {
     await call("DELETE", "/purchase/delete-tally/951", admin);
     assert.deepEqual(deletes, [["voucher", "951"]]);
   });
+});
+
+describe("marking a RetailPilot change as dealt with", () => {
+  it("passes the bill, the change shown and who did it; refuses a missing fingerprint", async () => {
+    const session = { id: 41, employee_id: 501, designation_id: 11, user_type: 1 };
+    const fp = "a".repeat(40);
+    assert.equal((await call("POST", "/purchase/12/retailpilot-change/resolve", session, { fingerprint: fp })).body.code, 200);
+    assert.deepEqual(resolves, [[12, fp, { user_id: 41, employee_id: 501 }]]);
+    assert.equal((await call("POST", "/purchase/12/retailpilot-change/resolve", session, {})).body.code, 422);
+    assert.equal(resolves.length, 1);
+  });
+});
+
+it("the scheduled sync looks back 90 days unless the server says otherwise", () => {
+  const { execFileSync } = require("child_process");
+  const lookback = (v) =>
+    execFileSync(process.execPath, ["-e", "process.stdout.write(String(require('./config/retailpilot').purchaseLookbackDays))"], {
+      cwd: require("path").join(__dirname, ".."),
+      env: { ...process.env, RETAILPILOT_PURCHASE_LOOKBACK_DAYS: v },
+    }).toString();
+  assert.match(lookback(""), /90$/);
+  assert.match(lookback("7"), /7$/);
 });

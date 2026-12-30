@@ -135,6 +135,17 @@ class RetailPilotPurchaseSync {
           supplier_name: p.SUPPLIER_NAME, mrc_date: p.MRC_DATE, mrc_amt: p.MRC_AMT, action,
         });
 
+      // Approved or pushed bills RetailPilot holds differently now
+      // (utils/retailpilot_change.js): Accounts correct them, not the sync.
+      const changedAfterApproval = [];
+      const noteChange = (p, r) => {
+        if (!r.changed_after_approval || !r.changed_after_approval.length) return;
+        changedAfterApproval.push({
+          invoice_slug: p.MRC_NO, mrc_ref: p.MRC_REF, outlet: p.STORE_ID,
+          supplier_name: p.SUPPLIER_NAME, purchase_id: r.purchase_id, changes: r.changed_after_approval,
+        });
+      };
+
       if (dryRun) {
         // The counts a real run would report, from a read-only look at each
         // bill (the same lookup and decision as the upsert, no write).
@@ -143,6 +154,7 @@ class RetailPilotPurchaseSync {
           const r = await this.purchaseUsecase.previewRetailPilotPurchase(p);
           counts[r.action] += 1;
           bill(p, r.action);
+          noteChange(p, r);
         }
         return {
           code: 200, dry_run: true, days: lookback, row_count: purchases.length,
@@ -150,6 +162,7 @@ class RetailPilotPurchaseSync {
           updated: counts.updated,
           unchanged: counts.unchanged,
           approved_untouched: counts.approved,
+          changed_after_approval: changedAfterApproval,
           bills, purchases, skipped, discrepancies, warnings,
         };
       }
@@ -160,6 +173,7 @@ class RetailPilotPurchaseSync {
         const r = await this.purchaseUsecase.upsertRetailPilotPurchase(p);
         counts[r.action] += 1;
         bill(p, r.action);
+        noteChange(p, r);
         if (r.action === "updated" && r.kept && r.kept.length) {
           correctionsKept.push({ invoice_slug: p.MRC_NO, mrc_ref: p.MRC_REF, outlet: p.STORE_ID, purchase_id: r.purchase_id, fields: r.kept });
         }
@@ -174,6 +188,7 @@ class RetailPilotPurchaseSync {
         unchanged: counts.unchanged,
         approved_untouched: counts.approved,
         corrections_kept: correctionsKept,
+        changed_after_approval: changedAfterApproval,
         bills,
         discrepancies,
         skipped,

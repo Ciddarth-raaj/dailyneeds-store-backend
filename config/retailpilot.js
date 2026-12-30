@@ -18,7 +18,7 @@ require("dotenv").config();
  *                                once sent these queries to runway.
  *   RETAILPILOT_PURCHASE_SYNC_ENABLED  the cron at 9:00, 14:00 and 17:00
  *                                Asia/Kolkata. ON unless set to "false".
- *   RETAILPILOT_PURCHASE_LOOKBACK_DAYS days re-read on every cron run (default 3)
+ *   RETAILPILOT_PURCHASE_LOOKBACK_DAYS days re-read on every cron run (default 90)
  *   RETAILPILOT_DEBIT_NOTE_SYNC_ENABLED  the debit note pull at 9:00, 14:00
  *                                and 17:00 Asia/Kolkata. ON unless set to "false".
  *   RETAILPILOT_DEBIT_NOTE_LOOKBACK_DAYS days re-read on every debit note run
@@ -71,7 +71,7 @@ module.exports = {
   grnSyncEnabled:
     String(process.env.RETAILPILOT_GRN_SYNC_ENABLED || "").toLowerCase() !== "false",
   grnOutletId: parseInt(process.env.RETAILPILOT_GRN_OUTLET_ID, 10) || 2,
-  purchaseLookbackDays: Number.isInteger(lookback) && lookback >= 0 ? lookback : 3,
+  purchaseLookbackDays: Number.isInteger(lookback) && lookback >= 0 ? lookback : 90,
   supplierSyncEnabled:
     String(process.env.RETAILPILOT_SUPPLIER_SYNC_ENABLED || "").toLowerCase() !== "false",
   debitNoteSyncEnabled:

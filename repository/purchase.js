@@ -16,6 +16,7 @@ const {
   seriesOf,
   parseSource,
 } = require("../utils/retailpilot_merge");
+const { detectChange, openChange } = require("../utils/retailpilot_change");
 const { purchaseDiscrepancies, asLegacy } = require("../utils/purchase_discrepancy");
 
 const parseTaxList = (v) => {
@@ -98,6 +99,27 @@ function retailPilotSeries(retailpilotSource) {
     voucher_fy: series.fy || null,
     entered_at: series.entered_at || null,
   };
+}
+
+/** The purchase_retailpilot_change columns a listing needs, and their join. */
+const CHANGE_COLUMNS = `rc.status AS rc_status, rc.baseline AS rc_baseline, rc.current_values AS rc_current_values,
+          rc.fingerprint AS rc_fingerprint, rc.detected_at AS rc_detected_at`;
+const CHANGE_JOIN = "LEFT JOIN purchase_retailpilot_change rc ON rc.purchase_id = p.purchase_id";
+
+/** Splits the CHANGE_COLUMNS off a row: the row without them, and the open change (or null). */
+function withoutChangeColumns({ rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) {
+  // Once unlocked and not in Tally, the sync applies the change by itself.
+  const frozen = Number(doc.is_approved) || doc.VoucherNo;
+  const change = frozen
+    ? openChange({
+        status: rc_status,
+        baseline: rc_baseline,
+        current_values: rc_current_values,
+        fingerprint: rc_fingerprint,
+        detected_at: rc_detected_at,
+      })
+    : null;
+  return { doc, retailpilot_change: change };
 }
 
 /** The RetailPilot sync payload (uppercase keys) as purchase columns. */
@@ -357,6 +379,10 @@ class PurchaseRepository {
         filterConditions.push("tr.VoucherNo IS NULL");
       }
 
+      if (filters.retailpilot_changed) {
+        filterConditions.push("rc.status = 'open' AND (p.is_approved = 1 OR tr.VoucherNo IS NOT NULL)");
+      }
+
       const whereClause =
         filterConditions.length > 0
           ? `WHERE ${filterConditions.join(" AND ")}`
@@ -371,10 +397,12 @@ class PurchaseRepository {
           tr.InvoiceValue,
           tr.SupplierName,
           tr.CostCentre,
+          ${CHANGE_COLUMNS},
           o.outlet_name,
           o.outlet_id
         FROM purchase p
         ${purchaseOverlayJoins()}
+        ${CHANGE_JOIN}
         LEFT JOIN outlets o ON o.outlet_id = COALESCE(g.retail_outlet_id, p.retail_outlet_id)
         ${whereClause}
         ORDER BY p.created_at DESC`,
@@ -393,17 +421,21 @@ class PurchaseRepository {
             return;
           }
 
-          const parsedDocs = docs.map(({ retailpilot_source, ...doc }) => ({
-            ...this._parsePurchaseDoc(doc),
-            ...retailPilotSeries(retailpilot_source),
-            discrepancies: discrepanciesFor(doc, retailpilot_source),
-            tally_response: {
-              voucher_no: doc.VoucherNo || null,
-              invoice_value: doc.InvoiceValue || null,
-              supplier_name: doc.SupplierName || null,
-              cost_centre: doc.CostCentre || null,
-            },
-          }));
+          const parsedDocs = docs.map(({ retailpilot_source, ...row }) => {
+            const { doc, retailpilot_change } = withoutChangeColumns(row);
+            return {
+              ...this._parsePurchaseDoc(doc),
+              ...retailPilotSeries(retailpilot_source),
+              discrepancies: discrepanciesFor(doc, retailpilot_source),
+              retailpilot_change,
+              tally_response: {
+                voucher_no: doc.VoucherNo || null,
+                invoice_value: doc.InvoiceValue || null,
+                supplier_name: doc.SupplierName || null,
+                cost_centre: doc.CostCentre || null,
+              },
+            };
+          });
 
           resolve({ code: 200, data: parsedDocs });
         }
@@ -420,9 +452,11 @@ class PurchaseRepository {
           tr.VoucherNo,
           tr.InvoiceValue,
           tr.SupplierName,
-          tr.CostCentre
+          tr.CostCentre,
+          ${CHANGE_COLUMNS}
         FROM purchase p
         ${purchaseOverlayJoins()}
+        ${CHANGE_JOIN}
         LEFT JOIN outlets o ON o.outlet_id = COALESCE(g.retail_outlet_id, p.retail_outlet_id)
         WHERE p.purchase_id = ?`,
         [purchaseId],
@@ -445,11 +479,13 @@ class PurchaseRepository {
             return;
           }
 
-          const { retailpilot_source, ...doc } = docs[0];
+          const { retailpilot_source, ...row } = docs[0];
+          const { doc, retailpilot_change } = withoutChangeColumns(row);
           const parsedDoc = {
             ...this._parsePurchaseDoc(doc),
             ...retailPilotSeries(retailpilot_source),
             discrepancies: discrepanciesFor(doc, retailpilot_source),
+            retailpilot_change,
             voucher_no: doc.VoucherNo || null,
             invoice_value: doc.InvoiceValue || null,
             supplier_name: doc.SupplierName || null,
@@ -1188,19 +1224,97 @@ class PurchaseRepository {
    * What upsertRetailPilotPurchase WOULD do with this bill, for a dry run:
    * the same lookup and the same decision, and no write of any kind.
    *
-   * @returns {{ action: "inserted"|"updated"|"unchanged"|"approved", purchase_id?: number }}
+   * @returns {{ action: "inserted"|"updated"|"unchanged"|"approved", purchase_id?: number,
+   *   changed_after_approval?: object[] }}
    */
   async previewRetailPilotPurchase(payload) {
     const row = retailPilotRow(payload);
     const [existing] = await this._q(
-      `SELECT purchase_id, is_approved, ts FROM purchase
+      `SELECT * FROM purchase
         WHERE mmh_mrc_no = ? AND retail_outlet_id = ? ORDER BY purchase_id DESC`,
       [row.mmh_mrc_no, row.retail_outlet_id]
     );
     if (!existing) return { action: "inserted" };
-    if (Number(existing.is_approved)) return { action: "approved", purchase_id: existing.purchase_id };
-    if (String(existing.ts) === String(row.ts)) return { action: "unchanged", purchase_id: existing.purchase_id };
-    return { action: "updated", purchase_id: existing.purchase_id };
+    const changed_after_approval = await this._trackRetailPilotChange(existing, row, { write: false });
+    if (Number(existing.is_approved)) {
+      return { action: "approved", purchase_id: existing.purchase_id, changed_after_approval };
+    }
+    const action = String(existing.ts) === String(row.ts) ? "unchanged" : "updated";
+    return { action, purchase_id: existing.purchase_id, changed_after_approval };
+  }
+
+  /**
+   * Compares a bill that is approved or in Tally with RetailPilot's values
+   * now, and keeps purchase_retailpilot_change up to date for the Purchase
+   * screen (utils/retailpilot_change.js). The purchase itself is not
+   * written. write: false only compares, for a dry run.
+   *
+   * @returns the open changes ([] when none), or undefined when the bill is
+   *   neither approved nor in Tally
+   */
+  async _trackRetailPilotChange(existing, row, { write = true } = {}) {
+    const id = existing.purchase_id;
+    const [state] = await this._q(
+      `SELECT rc.*, tr.purchase_id AS pushed
+       FROM (SELECT ? AS id) x
+       LEFT JOIN purchase_retailpilot_change rc ON rc.purchase_id = x.id
+       LEFT JOIN purchase_tally_response tr ON tr.purchase_id = x.id`,
+      [id]
+    );
+    if (!Number(existing.is_approved) && state.pushed == null) {
+      // Not frozen: the sync applies RetailPilot's values itself.
+      if (write && state.status) await this.clearRetailPilotChange(id);
+      return undefined;
+    }
+    const record = state.status ? state : null;
+    const found = detectChange(existing, row, record);
+    if (write) {
+      if (found.status === "none") {
+        if (record) await this.clearRetailPilotChange(id);
+      } else if (!record || record.status !== found.status || record.fingerprint !== found.fingerprint) {
+        await this._q(
+          `INSERT INTO purchase_retailpilot_change (purchase_id, status, baseline, current_values, fingerprint)
+           VALUES (?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status = VALUES(status), baseline = VALUES(baseline),
+             current_values = VALUES(current_values), fingerprint = VALUES(fingerprint), detected_at = CURRENT_TIMESTAMP`,
+          [id, found.status, JSON.stringify(found.baseline), JSON.stringify(found.current), found.fingerprint]
+        );
+      }
+    }
+    return found.changes;
+  }
+
+  /**
+   * Forgets a bill's recorded change. unlessPushed: keep it for a bill in
+   * Tally, whose voucher an approval in DNDS does not correct.
+   */
+  clearRetailPilotChange(purchaseId, { unlessPushed = false } = {}) {
+    return this._q(
+      `DELETE FROM purchase_retailpilot_change WHERE purchase_id = ?
+       ${unlessPushed ? "AND NOT EXISTS (SELECT 1 FROM purchase_tally_response tr WHERE tr.purchase_id = ?)" : ""}`,
+      unlessPushed ? [purchaseId, purchaseId] : [purchaseId]
+    );
+  }
+
+  /**
+   * Accounts dealt with the change they were shown (fingerprint): those
+   * values are the baseline from now on, so only a later change reopens it.
+   * Refused when RetailPilot changed again since the screen was loaded.
+   */
+  async resolveRetailPilotChange(purchaseId, fingerprint, actor = null) {
+    const [record] = await this._q(`SELECT * FROM purchase_retailpilot_change WHERE purchase_id = ?`, [purchaseId]);
+    const change = record && openChange(record);
+    if (!change) return { code: 404, msg: "This bill has no open RetailPilot change" };
+    const result = await this._q(
+      `UPDATE purchase_retailpilot_change SET baseline = current_values, status = 'resolved'
+       WHERE purchase_id = ? AND status = 'open' AND fingerprint = ?`,
+      [purchaseId, fingerprint]
+    );
+    if (!result.affectedRows) {
+      return { code: 409, msg: "RetailPilot changed this bill again. Reload and check the new values." };
+    }
+    await this.addAuditLog(purchaseId, "retailpilot_change_resolved", actor, { changes: change.changes });
+    return { code: 200, msg: "Marked as done", purchase_id: Number(purchaseId) };
   }
 
   /**
@@ -1209,14 +1323,17 @@ class PurchaseRepository {
    * which restarts every financial year). Every write is by purchase_id.
    *
    * - new bill: inserted, with the round-off pre-filled into purchase_internal
-   * - approved bill: never touched
+   * - approved bill: never touched; what RetailPilot changed since is
+   *   recorded for Accounts (_trackRetailPilotChange), as it is for an
+   *   unlocked bill whose voucher is still in Tally
    * - unapproved bill RetailPilot changed: merged field by field with
    *   Accounts' corrections (utils/retailpilot_merge.js) - a corrected field
    *   keeps Accounts' value; the pre-filled round-off is refreshed only while
    *   it is still the sync's own
    *
    * @returns {{ action: "inserted"|"updated"|"unchanged"|"approved",
-   *   purchase_id, round_off?: number, kept: string[] }}
+   *   purchase_id, round_off?: number, kept: string[],
+   *   changed_after_approval?: object[] }}
    */
   async upsertRetailPilotPurchase(payload) {
     const row = retailPilotRow(payload);
@@ -1249,8 +1366,15 @@ class PurchaseRepository {
       return { action: "inserted", purchase_id: res.insertId, round_off: ro.round_off, kept: [] };
     }
 
+    const changed_after_approval = await this._trackRetailPilotChange(existing, row);
+
     if (Number(existing.is_approved)) {
-      return { action: "approved", purchase_id: existing.purchase_id, kept: keptFields(existing.retailpilot_source) };
+      return {
+        action: "approved",
+        purchase_id: existing.purchase_id,
+        kept: keptFields(existing.retailpilot_source),
+        changed_after_approval,
+      };
     }
 
     const [internal] = await this._q(`SELECT * FROM purchase_internal WHERE purchase_id = ?`, [existing.purchase_id]);
@@ -1262,7 +1386,12 @@ class PurchaseRepository {
         const ro = roundOffForRow(parsedRow(existing));
         await this._insertRoundOff(existing.purchase_id, ro);
       }
-      return { action: "unchanged", purchase_id: existing.purchase_id, kept: keptFields(existing.retailpilot_source) };
+      return {
+        action: "unchanged",
+        purchase_id: existing.purchase_id,
+        kept: keptFields(existing.retailpilot_source),
+        changed_after_approval,
+      };
     }
 
     const { changes, kept, fields } = mergeRetailPilotUpdate(existing, row);
@@ -1305,6 +1434,7 @@ class PurchaseRepository {
       purchase_id: existing.purchase_id,
       round_off: syncOwnsRoundOff ? ro.round_off : undefined,
       kept,
+      changed_after_approval,
     };
   }
 
