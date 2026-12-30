@@ -30,6 +30,16 @@ const LIMITS = {
  * entered_day is that day in India time - the MRC (GRN) date, as on the GRN
  * pages. The bill date is the supplier's invoice date.
  *
+ * A line's taxable value is RetailPilot's own taxable_value, the figure its
+ * GST Purchase Register (Mosaic) adds up. basic_cost is a unit cost rounded
+ * to paise, so basic_cost * quantity drifts from the bill on large
+ * quantities, and it takes off a discount given after tax; it is used only
+ * for a line with no taxable_value.
+ *
+ * GST is still worked out from the taxable per rate (mapPurchases), not read
+ * from the lines: the Purchase screen recalculates it that way on every
+ * save, and the round-off must agree with the screen.
+ *
  * {days} must be a non-negative integer. `CURRENT_DATE - <int>`, not
  * `INTERVAL '<n> days'`: SPECTRA parameterises the literal and Postgres
  * rejects `INTERVAL $1`.
@@ -47,8 +57,9 @@ WITH line AS (
     COALESCE(d.sgst_rate,0) AS sgst_rate,
     COALESCE(d.igst_rate,0) AS igst_rate,
     COALESCE(d.cess_rate,0) AS cess_rate,
-    GREATEST(d.basic_cost * COALESCE(d.quantity, d.weight, 0)
-             - COALESCE(d.discount_value,0), 0) AS taxable
+    COALESCE(d.taxable_value,
+             GREATEST(d.basic_cost * COALESCE(d.quantity, d.weight, 0)
+                      - COALESCE(d.discount_value,0), 0)) AS taxable
   FROM public.invoice_details d
 )
 SELECT

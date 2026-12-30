@@ -56,6 +56,13 @@ describe("buildPurchaseQuery", () => {
     assert.match(buildPurchaseQuery(3), /COALESCE\(NULLIF\(TRIM\(v\.trade_name\), ''\), v\.name\) AS supplier_name/);
   });
 
+  it("takes RetailPilot's taxable value, and unit cost x quantity only for a line without one", () => {
+    assert.match(
+      buildPurchaseQuery(3).replace(/\s+/g, " "),
+      /COALESCE\(d\.taxable_value, GREATEST\(d\.basic_cost \* COALESCE\(d\.quantity, d\.weight, 0\) - COALESCE\(d\.discount_value,0\), 0\)\) AS taxable/
+    );
+  });
+
   it("refuses anything but a non-negative integer", () => {
     for (const bad of [-1, 1.5, "3; DROP", null, undefined]) {
       assert.throws(() => buildPurchaseQuery(bad));
@@ -195,6 +202,19 @@ describe("round-off, as the Purchase screen adds it up", () => {
     ).purchases[0];
     assert.deepEqual(roundOffFor(p), { round_off: -0.2, total_amount: 4544 });
     assert.equal(p.ROUND_OFF, -0.2, "carried on the mapped bill for the dry run");
+  });
+
+  it("a large bill: MRC 8551 rounds off by 0.31 on RetailPilot's taxable value, not -17.30", () => {
+    const bill = { supplier_gstn: "34AAFCI1726B1Z5", invoice_amount: 603649 };
+    const p = mapPurchases(
+      [row({ ...bill, taxable: 156428.33 }), row({ ...bill, cgst_rate: 9, sgst_rate: 9, taxable: 372371.98 })],
+      STORE_MAP
+    ).purchases[0];
+    assert.deepEqual(p.CGST, [
+      { PERC: 2.5, TAXABLE: 156428.33, VALUE: 3910.71 },
+      { PERC: 9, TAXABLE: 372371.98, VALUE: 33513.48 },
+    ]);
+    assert.equal(p.ROUND_OFF, 0.31);
   });
 
   it("an other-state bill counts IGST, and TCS", () => {
