@@ -114,6 +114,16 @@ class RetailPilotDebitNoteSync {
 
       const counts = { inserted: 0, updated: 0, unchanged: 0, approved: 0, kept: 0 };
       const notes = [];
+      // Debit notes the sync does not write that RetailPilot changed or
+      // cancelled since (utils/retailpilot_change.js), for Accounts.
+      const changedAfterApproval = [];
+      const noteChange = (d, r) => {
+        if (!r || !r.changed_after_approval || !r.changed_after_approval.length) return;
+        changedAfterApproval.push({
+          recon_slug: d.MPRH_PR_NO, refno: d.MPRH_PR_REFNO, outlet: d.STORE_ID,
+          supplier_name: d.SUPPLIER_NAME, debit_note_id: r.debit_note_id, changes: r.changed_after_approval,
+        });
+      };
       for (const d of debitNotes) {
         let r;
         try {
@@ -133,6 +143,7 @@ class RetailPilotDebitNoteSync {
           throw err;
         }
         counts[r.action] += 1;
+        noteChange(d, r);
         notes.push({
           recon_slug: d.MPRH_PR_NO,
           refno: d.MPRH_PR_REFNO,
@@ -145,6 +156,10 @@ class RetailPilotDebitNoteSync {
           action: r.action,
           debit_note_id: r.debit_note_id ?? null,
         });
+      }
+
+      for (const d of mapped.inactive) {
+        noteChange(d, await this.debitNoteRepo.trackInactiveRetailPilotDebitNote(d, { write: !dryRun }));
       }
 
       // What was written must be findable again by its slug. When it is not -
@@ -193,6 +208,7 @@ class RetailPilotDebitNoteSync {
         // Saved by Accounts on the Debit Note screen and changed in
         // RetailPilot since: Accounts' version is kept - check which is right.
         kept_for_accounts: counts.kept,
+        changed_after_approval: changedAfterApproval,
         debit_notes: notes,
         ...(dryRun ? { payloads: debitNotes } : {}),
         shared_numbers: shared,

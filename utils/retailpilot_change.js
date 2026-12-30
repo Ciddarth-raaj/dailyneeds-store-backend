@@ -72,16 +72,20 @@ function taxChanged(a, b) {
 
 /** Compared units; tax is one, as in the merge. */
 const CHANGED = {
+  status: textChanged, // debit notes only
   supplier_id: textChanged,
   supplier_gstn: textChanged,
   mmh_dist_bill_no: textChanged,
   mmh_dist_bill_dt: textChanged,
   mmh_mrc_amt: amountChanged,
   mmd_goods_tcs_amt: amountChanged,
+  tot_item_value: amountChanged, // debit notes only
   tax: taxChanged,
 };
 
 const LABELS = {
+  status: "Status",
+  tot_item_value: "Debit note value",
   supplier_gstn: "Supplier GSTIN",
   mmh_dist_bill_no: "Supplier bill no",
   mmh_dist_bill_dt: "Supplier bill date",
@@ -140,7 +144,6 @@ const parse = (text) => {
  */
 function detectChange(existing, incoming, record) {
   const current = comparable(sourceOf(incoming));
-  const fingerprint = fingerprintOf(current);
 
   let baseline = record && parse(record.baseline);
   if (!baseline) {
@@ -158,6 +161,12 @@ function detectChange(existing, incoming, record) {
     }
   }
 
+  return conclude(baseline, current, record);
+}
+
+/** The outcome of comparing RetailPilot's values with the baseline. */
+function conclude(baseline, current, record) {
+  const fingerprint = fingerprintOf(current);
   const changes = describeChanges(baseline, current);
   if (changes.length) return { status: "open", baseline, current, fingerprint, changes };
   // RetailPilot is back to what Accounts accepted: keep that as the baseline.
@@ -167,7 +176,45 @@ function detectChange(existing, incoming, record) {
   return { status: "none", baseline, current, fingerprint, changes };
 }
 
-/** The open change of a purchase for the screen, or null. */
+const ACTIVE = "Active";
+
+/** A debit note's compared values: supplier, value and tax. */
+function debitNoteValues(row, status) {
+  const all = comparable(sourceOf(row));
+  return {
+    status,
+    supplier_id: all.supplier_id,
+    supplier_name: all.supplier_name,
+    supplier_gstn: all.supplier_gstn,
+    tot_item_value: rupees(paise(row.tot_item_value)),
+    tax: all.tax,
+  };
+}
+
+/**
+ * The same for a debit note the sync does not write (approved, in Tally,
+ * saved by Accounts) or that RetailPilot no longer has as submitted.
+ *
+ * @param existing the stored debit_note row
+ * @param incoming { row, ts } RetailPilot's values now (lowercase columns)
+ *   with their content hash, or { status } when it was cancelled there: only
+ *   the status is then a change
+ * @param record   the debit_note_retailpilot_change row, or null
+ */
+function detectDebitNoteChange(existing, incoming, record) {
+  const known = record && parse(record.baseline);
+  const held = known || debitNoteValues(existing, ACTIVE);
+  if (incoming.status) return conclude(held, { ...held, status: incoming.status }, record);
+
+  const current = debitNoteValues(incoming.row, ACTIVE);
+  // RetailPilot has no GSTIN for some stock returns; Accounts' stays.
+  if (!current.supplier_gstn) current.supplier_gstn = held.supplier_gstn;
+  // Same content as last synced: what differs is Accounts' own correction.
+  if (!known && String(existing.ts) === String(incoming.ts)) return conclude(current, current, record);
+  return conclude(held, current, record);
+}
+
+/** The open change of a purchase or debit note for the screen, or null. */
 function openChange({ status, baseline, current_values, fingerprint, detected_at }) {
   if (status !== "open") return null;
   const from = parse(baseline);
@@ -176,4 +223,4 @@ function openChange({ status, baseline, current_values, fingerprint, detected_at
   return { fingerprint, detected_at, changes: describeChanges(from, to) };
 }
 
-module.exports = { TOLERANCE, comparable, describeChanges, detectChange, openChange };
+module.exports = { TOLERANCE, comparable, describeChanges, detectChange, detectDebitNoteChange, openChange };

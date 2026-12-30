@@ -98,6 +98,8 @@ class DebitNoteRoutes {
           has_updated: Joi.boolean(),
           is_approved: Joi.boolean(),
           is_pushed: Joi.boolean(),
+          // Changed or cancelled in RetailPilot since.
+          retailpilot_changed: Joi.boolean(),
         });
 
         const { error, value } = schema.validate(req.query);
@@ -113,6 +115,27 @@ class DebitNoteRoutes {
       }
     });
 
+
+    // Mark what RetailPilot changed or cancelled as dealt with. fingerprint:
+    // of the change shown, so one made since is not dismissed.
+    router.post("/:id/retailpilot-change/resolve", async (req, res) => {
+      try {
+        const { error, value } = Joi.object({
+          id: Joi.number().integer().positive().required(),
+          fingerprint: Joi.string().length(40).required(),
+        }).validate({ id: Number(req.params.id), fingerprint: (req.body || {}).fingerprint });
+        if (error) {
+          return res.json({ code: 422, msg: error.toString() });
+        }
+        const actor = req.decoded
+          ? { user_id: req.decoded.id ?? null, employee_id: req.decoded.employee_id ?? null }
+          : null;
+        res.json(await this.debitNoteUsecase.resolveRetailPilotChange(value.id, value.fingerprint, actor));
+      } catch (err) {
+        console.log(err);
+        res.json({ code: 500, msg: err.message });
+      }
+    });
 
     // Update purchase flags
     router.put("/:id/flags", async (req, res) => {

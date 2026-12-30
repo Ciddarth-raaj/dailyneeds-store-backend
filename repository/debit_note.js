@@ -3,6 +3,7 @@ const {
   mergedCol,
   purchaseOverlayJoins,
 } = require("../utils/purchase_overlay_sql");
+const { detectDebitNoteChange, openChange } = require("../utils/retailpilot_change");
 const moment = require("moment");
 
 /**
@@ -133,6 +134,10 @@ class DebitNoteRepository {
         filterConditions.push(`${TALLY_VOUCHER} IS NULL`);
       }
 
+      if (filters.retailpilot_changed) {
+        filterConditions.push("rc.status = 'open'");
+      }
+
       const whereClause =
         filterConditions.length > 0
           ? `WHERE ${filterConditions.join(" AND ")}`
@@ -150,12 +155,15 @@ class DebitNoteRepository {
           COALESCE(dntr.InvoiceValue, dntr_old.InvoiceValue) AS InvoiceValue,
           COALESCE(dntr.SupplierName, dntr_old.SupplierName) AS SupplierName,
           COALESCE(dntr.CostCentre, dntr_old.CostCentre) AS CostCentre,
+          rc.status AS rc_status, rc.baseline AS rc_baseline, rc.current_values AS rc_current_values,
+          rc.fingerprint AS rc_fingerprint, rc.detected_at AS rc_detected_at,
           o.outlet_name,
           o.outlet_id,
           ${mergedCol("mmh_dist_bill_dt")} AS mmh_dist_bill_dt,
           ${mergedCol("mmh_dist_bill_no")} AS mmh_dist_bill_no
         FROM debit_note dn
         LEFT JOIN debit_note_internal dni ON dn.debit_note_id = dni.debit_note_id
+        LEFT JOIN debit_note_retailpilot_change rc ON rc.debit_note_id = dn.debit_note_id
         LEFT JOIN outlets o ON dn.store_id = o.outlet_id
         LEFT JOIN debit_note_tally_response dntr ON dntr.debit_note_id = dn.debit_note_id
         LEFT JOIN debit_note_tally_response dntr_old ON dntr_old.debit_note_id IS NULL
@@ -180,8 +188,15 @@ class DebitNoteRepository {
             return;
           }
 
-          const parsedDocs = docs.map((doc) => ({
+          const parsedDocs = docs.map(({ rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) => ({
             ...doc,
+            retailpilot_change: openChange({
+              status: rc_status,
+              baseline: rc_baseline,
+              current_values: rc_current_values,
+              fingerprint: rc_fingerprint,
+              detected_at: rc_detected_at,
+            }),
             sgst: JSON.parse(doc.sgst),
             cgst: JSON.parse(doc.cgst),
             igst: JSON.parse(doc.igst),
@@ -609,8 +624,7 @@ class DebitNoteRepository {
    */
   async _retailPilotDecision(payload) {
     const [existing] = await this._query(
-      `SELECT dn.debit_note_id, dn.is_approved, dn.ts, dni.debit_note_id AS internal_id,
-              dni.filled_by_sync
+      `SELECT dn.*, dni.debit_note_id AS internal_id, dni.filled_by_sync
          FROM debit_note dn
          LEFT JOIN debit_note_internal dni ON dni.debit_note_id = dn.debit_note_id
         WHERE dn.store_id = ? AND CAST(dn.mprh_pr_no AS CHAR) = ?
@@ -624,10 +638,10 @@ class DebitNoteRepository {
     // save by Accounts.
     const savedByAccounts = existing.internal_id != null && !Number(existing.filled_by_sync);
     const internal = savedByAccounts ? "accounts" : existing.internal_id != null ? "sync" : "none";
-    if (Number(existing.is_approved)) return { action: "approved", debit_note_id: id, internal };
-    if (String(existing.ts) === String(payload.TS)) return { action: "unchanged", debit_note_id: id, internal };
-    if (savedByAccounts) return { action: "kept", debit_note_id: id, internal };
-    return { action: "updated", debit_note_id: id, internal };
+    if (Number(existing.is_approved)) return { action: "approved", debit_note_id: id, internal, existing };
+    if (String(existing.ts) === String(payload.TS)) return { action: "unchanged", debit_note_id: id, internal, existing };
+    if (savedByAccounts) return { action: "kept", debit_note_id: id, internal, existing };
+    return { action: "updated", debit_note_id: id, internal, existing };
   }
 
   /**
@@ -702,12 +716,116 @@ class DebitNoteRepository {
   }
 
   /** What upsertRetailPilotDebitNote WOULD do, for a dry run. */
-  previewRetailPilotDebitNote(payload) {
-    return this._retailPilotDecision(payload);
+  async previewRetailPilotDebitNote(payload) {
+    const { existing, ...decision } = await this._retailPilotDecision(payload);
+    return this._withChange(decision, existing, payload, false);
+  }
+
+  /** The decision with changed_after_approval, for a debit note already here. */
+  async _withChange(decision, existing, payload, write) {
+    if (!existing) return decision;
+    const row = {
+      supplier_id: payload.SUPPLIER_ID,
+      supplier_name: payload.SUPPLIER_NAME,
+      supplier_gstn: payload.SUPPLIER_GSTN,
+      tot_item_value: payload.TOT_ITEM_VALUE,
+      tot_sgst_amt: payload.TOT_SGST_AMT,
+      tot_cgst_amt: payload.TOT_CGST_AMT,
+      tot_igst_amt: payload.TOT_IGST_AMT,
+      tot_gst_cess_amt: payload.TOT_GST_CESS_AMT,
+      sgst: payload.SGST,
+      cgst: payload.CGST,
+      igst: payload.IGST,
+      cess: payload.CESS,
+    };
+    const changes = await this._trackRetailPilotChange(
+      existing,
+      { row, ts: payload.TS },
+      { write, savedByAccounts: decision.internal === "accounts" }
+    );
+    return { ...decision, changed_after_approval: changes };
+  }
+
+  /**
+   * Keeps debit_note_retailpilot_change up to date with RetailPilot's values
+   * (or status) now; the debit note itself is not written. A debit note the
+   * sync still writes has nothing to track, unless it was cancelled.
+   * @returns the open changes ([] when none)
+   */
+  async _trackRetailPilotChange(existing, incoming, { write = true, savedByAccounts = false } = {}) {
+    const id = existing.debit_note_id;
+    const [state] = await this._query(
+      `SELECT rc.*, (SELECT COUNT(*) FROM debit_note_tally_response tr WHERE tr.debit_note_id = x.id) AS pushed
+         FROM (SELECT ? AS id) x
+         LEFT JOIN debit_note_retailpilot_change rc ON rc.debit_note_id = x.id`,
+      [id]
+    );
+    const stored = state.status ? state : null;
+    const pushed = Number(state.pushed) > 0;
+    const syncWrites = !incoming.status && !Number(existing.is_approved) && !pushed && !savedByAccounts;
+    // While Accounts can still correct it here, an open change is compared
+    // with the debit note as it is now, so correcting it closes the change.
+    // Once in Tally it is compared with what was pushed until marked done.
+    const record = stored && (pushed || stored.status === "resolved") ? stored : null;
+    const found = syncWrites ? { status: "none", changes: [] } : detectDebitNoteChange(existing, incoming, record);
+    if (write) {
+      if (found.status === "none") {
+        if (stored) await this._query("DELETE FROM debit_note_retailpilot_change WHERE debit_note_id = ?", [id]);
+      } else {
+        const values = [found.status, JSON.stringify(found.baseline), JSON.stringify(found.current), found.fingerprint];
+        const same =
+          stored && [stored.status, stored.baseline, stored.current_values, stored.fingerprint].every((v, i) => v === values[i]);
+        if (!same) {
+          await this._query(
+            `INSERT INTO debit_note_retailpilot_change (debit_note_id, status, baseline, current_values, fingerprint)
+             VALUES (?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE status = VALUES(status), baseline = VALUES(baseline),
+               current_values = VALUES(current_values), fingerprint = VALUES(fingerprint), detected_at = CURRENT_TIMESTAMP`,
+            [id, ...values]
+          );
+        }
+      }
+    }
+    return found.changes;
+  }
+
+  /**
+   * A debit note cancelled in RetailPilot: reported when it was imported
+   * before that, whatever its state here - nothing removes it from DNDS.
+   */
+  async trackInactiveRetailPilotDebitNote({ STORE_ID, MPRH_PR_NO, STATUS }, { write = true } = {}) {
+    const { existing } = await this._retailPilotDecision({ STORE_ID, MPRH_PR_NO });
+    if (!existing) return null;
+    const changed_after_approval = await this._trackRetailPilotChange(existing, { status: STATUS }, { write });
+    return { debit_note_id: existing.debit_note_id, changed_after_approval };
+  }
+
+  /**
+   * Accounts dealt with the change they were shown (fingerprint); only a
+   * later change in RetailPilot reopens it. Refused when RetailPilot changed
+   * it again since the screen was loaded.
+   */
+  async resolveRetailPilotChange(debitNoteId, fingerprint, actor = null) {
+    const result = await this._query(
+      `UPDATE debit_note_retailpilot_change
+          SET baseline = current_values, status = 'resolved', resolved_at = CURRENT_TIMESTAMP,
+              resolved_by_user_id = ?, resolved_by_employee_id = ?
+        WHERE debit_note_id = ? AND status = 'open' AND fingerprint = ?`,
+      [actor?.user_id ?? null, actor?.employee_id ?? null, debitNoteId, fingerprint]
+    );
+    if (result.affectedRows) return { code: 200, msg: "Marked as done", debit_note_id: Number(debitNoteId) };
+    const [open] = await this._query(
+      "SELECT 1 AS x FROM debit_note_retailpilot_change WHERE debit_note_id = ? AND status = 'open'",
+      [debitNoteId]
+    );
+    return open
+      ? { code: 409, msg: "RetailPilot changed this debit note again. Reload and check the new values." }
+      : { code: 404, msg: "This debit note has no open RetailPilot change" };
   }
 
   async upsertRetailPilotDebitNote(payload) {
-    const decision = await this._retailPilotDecision(payload);
+    const { existing, ...found } = await this._retailPilotDecision(payload);
+    const decision = await this._withChange(found, existing, payload, true);
     const values = [
       payload.STORE_ID,
       payload.MPRH_PR_NO,

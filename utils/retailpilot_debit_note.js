@@ -162,7 +162,10 @@ const byPerc = (a, b) => a.PERC - b.PERC;
 const sumValues = (list) => round2(list.reduce((s, e) => s + e.VALUE, 0));
 
 /**
- * @returns {{ debitNotes: object[], skipped: {recon_slug, reason}[] }}
+ * @returns {{ debitNotes: object[], skipped: {recon_slug, reason}[],
+ *   inactive: { STORE_ID, MPRH_PR_NO, MPRH_PR_REFNO, SUPPLIER_NAME, STATUS }[] }}
+ *   inactive: cancelled (or otherwise no longer submitted) ones, skipped,
+ *   but possibly imported before that
  */
 function mapDebitNotes(rows, storeMap) {
   const groups = new Map();
@@ -179,6 +182,7 @@ function mapDebitNotes(rows, storeMap) {
 
   const debitNotes = [];
   const skipped = [];
+  const inactive = [];
   const seen = new Map();
 
   for (const [slug, { header: h, lines }] of groups) {
@@ -187,6 +191,12 @@ function mapDebitNotes(rows, storeMap) {
     const status = str(h.status);
     if (!SYNCED_STATUSES.includes(status)) {
       skip(`status ${status || "(blank)"} - only ${SYNCED_STATUSES.join(" or ")} debit notes are imported`);
+      if (storeMap[str(h.store_id)]) {
+        inactive.push({
+          STORE_ID: storeMap[str(h.store_id)], MPRH_PR_NO: slug, MPRH_PR_REFNO: str(h.seq),
+          SUPPLIER_NAME: str(h.supplier_name), STATUS: status || "(blank)",
+        });
+      }
       continue;
     }
     const outletId = storeMap[str(h.store_id)];
@@ -315,7 +325,7 @@ function mapDebitNotes(rows, storeMap) {
     debitNotes.push(payload);
   }
 
-  return { debitNotes, skipped };
+  return { debitNotes, skipped, inactive };
 }
 
 module.exports = { buildDebitNoteQuery, mapDebitNotes, SYNCED_STATUSES };

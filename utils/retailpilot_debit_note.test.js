@@ -168,12 +168,16 @@ describe("RetailPilotDebitNoteSync.run", () => {
   const spectra = (rows) => ({ isConfigured: () => true, queryAll: async () => rows });
   const config = { debitNoteLookbackDays: 3 };
   const repo = (decide, existing = []) => {
-    const calls = { upsert: [], preview: [] };
+    const calls = { upsert: [], preview: [], inactive: [] };
     return {
       calls,
       findByOutletRefnos: async () => existing,
       upsertRetailPilotDebitNote: async (d) => (calls.upsert.push(d), decide(d)),
       previewRetailPilotDebitNote: async (d) => (calls.preview.push(d), decide(d)),
+      trackInactiveRetailPilotDebitNote: async (d, opts) => {
+        calls.inactive.push([d.MPRH_PR_NO, d.STATUS, opts.write]);
+        return { debit_note_id: 9, changed_after_approval: [{ field: "Status", type: "text", from: "Active", to: d.STATUS }] };
+      },
     };
   };
 
@@ -188,6 +192,16 @@ describe("RetailPilotDebitNoteSync.run", () => {
     assert.equal(r.calls.upsert.length, 2);
     assert.equal(out.payloads, undefined);
     assert.equal(sync.running, false);
+  });
+
+  it("reports a cancelled debit note that was imported before, and writes nothing about it on a dry run", async () => {
+    const r = repo(() => ({ action: "unchanged" }));
+    const sync = syncFactory(spectra([row(), row({ recon_slug: "REC-X", seq: 1700, status: "CANCELLED" })]), r, config, async () => STORE_MAP);
+    const out = await sync.run({ dryRun: true });
+    assert.equal(out.skipped.length, 1);
+    assert.deepEqual(out.changed_after_approval.map((c) => [c.refno, c.changes[0].to]), [["1700", "CANCELLED"]]);
+    await sync.run();
+    assert.deepEqual(r.calls.inactive, [["REC-X", "CANCELLED", false], ["REC-X", "CANCELLED", true]]);
   });
 
   it("writes nothing on a dry run", async () => {
