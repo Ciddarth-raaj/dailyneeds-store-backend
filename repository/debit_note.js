@@ -3,7 +3,8 @@ const {
   mergedCol,
   purchaseOverlayJoins,
 } = require("../utils/purchase_overlay_sql");
-const { detectDebitNoteChange, openChange } = require("../utils/retailpilot_change");
+const { CHECK_COLUMNS, checkJoin, saveChecks } = require("./retailpilot_check");
+const { ACTIVE, detectDebitNoteChange, openChange, debitNoteValues, checkAgainst } = require("../utils/retailpilot_change");
 const moment = require("moment");
 
 /**
@@ -157,6 +158,7 @@ class DebitNoteRepository {
           COALESCE(dntr.CostCentre, dntr_old.CostCentre) AS CostCentre,
           rc.status AS rc_status, rc.baseline AS rc_baseline, rc.current_values AS rc_current_values,
           rc.fingerprint AS rc_fingerprint, rc.detected_at AS rc_detected_at,
+          ${CHECK_COLUMNS},
           o.outlet_name,
           o.outlet_id,
           ${mergedCol("mmh_dist_bill_dt")} AS mmh_dist_bill_dt,
@@ -164,6 +166,7 @@ class DebitNoteRepository {
         FROM debit_note dn
         LEFT JOIN debit_note_internal dni ON dn.debit_note_id = dni.debit_note_id
         LEFT JOIN debit_note_retailpilot_change rc ON rc.debit_note_id = dn.debit_note_id
+        ${checkJoin("debit_note", "dn.debit_note_id")}
         LEFT JOIN outlets o ON dn.store_id = o.outlet_id
         LEFT JOIN debit_note_tally_response dntr ON dntr.debit_note_id = dn.debit_note_id
         LEFT JOIN debit_note_tally_response dntr_old ON dntr_old.debit_note_id IS NULL
@@ -188,7 +191,7 @@ class DebitNoteRepository {
             return;
           }
 
-          const parsedDocs = docs.map(({ rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) => ({
+          const parsedDocs = docs.map(({ rk_values, rk_checked_at, rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) => ({
             ...doc,
             retailpilot_change: openChange({
               status: rc_status,
@@ -197,6 +200,9 @@ class DebitNoteRepository {
               fingerprint: rc_fingerprint,
               detected_at: rc_detected_at,
             }),
+            retailpilot_check: rk_values
+              ? checkAgainst(debitNoteValues(doc, ACTIVE), { rk_values, rk_checked_at })
+              : null,
             sgst: JSON.parse(doc.sgst),
             cgst: JSON.parse(doc.cgst),
             igst: JSON.parse(doc.igst),
@@ -721,10 +727,28 @@ class DebitNoteRepository {
     return this._withChange(decision, existing, payload, false);
   }
 
-  /** The decision with changed_after_approval, for a debit note already here. */
-  async _withChange(decision, existing, payload, write) {
-    if (!existing) return decision;
-    const row = {
+  /**
+   * Keeps RetailPilot's values of a sync: [{ debit_note_id, payload }], or
+   * { debit_note_id, status } for a cancelled one.
+   */
+  async saveRetailPilotChecks(entries) {
+    const q = (sql, params) => this._query(sql, params);
+    await saveChecks(
+      q,
+      "debit_note",
+      entries
+        .filter((e) => e.payload)
+        .map((e) => ({ id: e.debit_note_id, values: debitNoteValues(this._payloadRow(e.payload), ACTIVE) }))
+    );
+    for (const e of entries.filter((x) => x.status)) {
+      const [row] = await this._query("SELECT * FROM debit_note WHERE debit_note_id = ?", [e.debit_note_id]);
+      if (row) await saveChecks(q, "debit_note", [{ id: e.debit_note_id, values: debitNoteValues(row, e.status) }]);
+    }
+  }
+
+  /** The sync payload's compared values, as debit_note columns. */
+  _payloadRow(payload) {
+    return {
       supplier_id: payload.SUPPLIER_ID,
       supplier_name: payload.SUPPLIER_NAME,
       supplier_gstn: payload.SUPPLIER_GSTN,
@@ -738,9 +762,14 @@ class DebitNoteRepository {
       igst: payload.IGST,
       cess: payload.CESS,
     };
+  }
+
+  /** The decision with changed_after_approval, for a debit note already here. */
+  async _withChange(decision, existing, payload, write) {
+    if (!existing) return decision;
     const changes = await this._trackRetailPilotChange(
       existing,
-      { row, ts: payload.TS },
+      { row: this._payloadRow(payload), ts: payload.TS },
       { write, savedByAccounts: decision.internal === "accounts" }
     );
     return { ...decision, changed_after_approval: changes };

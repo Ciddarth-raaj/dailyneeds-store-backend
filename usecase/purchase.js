@@ -181,6 +181,10 @@ class PurchaseUsecase {
     return this.purchaseRepo.upsertRetailPilotPurchase(payload);
   }
 
+  saveRetailPilotChecks(entries) {
+    return this.purchaseRepo.saveRetailPilotChecks(entries);
+  }
+
   previewRetailPilotPurchase(payload) {
     return this.purchaseRepo.previewRetailPilotPurchase(payload);
   }

@@ -16,7 +16,8 @@ const {
   seriesOf,
   parseSource,
 } = require("../utils/retailpilot_merge");
-const { detectChange, openChange } = require("../utils/retailpilot_change");
+const { CHECK_COLUMNS, checkJoin, saveChecks } = require("./retailpilot_check");
+const { detectChange, openChange, purchaseValues, checkAgainst } = require("../utils/retailpilot_change");
 const { purchaseDiscrepancies, asLegacy } = require("../utils/purchase_discrepancy");
 
 const parseTaxList = (v) => {
@@ -101,13 +102,18 @@ function retailPilotSeries(retailpilotSource) {
   };
 }
 
-/** The purchase_retailpilot_change columns a listing needs, and their join. */
+/** The change and check columns a listing needs, and their joins. */
 const CHANGE_COLUMNS = `rc.status AS rc_status, rc.baseline AS rc_baseline, rc.current_values AS rc_current_values,
-          rc.fingerprint AS rc_fingerprint, rc.detected_at AS rc_detected_at`;
-const CHANGE_JOIN = "LEFT JOIN purchase_retailpilot_change rc ON rc.purchase_id = p.purchase_id";
+          rc.fingerprint AS rc_fingerprint, rc.detected_at AS rc_detected_at,
+          ${CHECK_COLUMNS}`;
+const CHANGE_JOIN = `LEFT JOIN purchase_retailpilot_change rc ON rc.purchase_id = p.purchase_id
+        ${checkJoin("purchase", "p.purchase_id")}`;
 
-/** Splits the CHANGE_COLUMNS off a row: the row without them, and the open change (or null). */
-function withoutChangeColumns({ rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) {
+/**
+ * Splits the CHANGE_COLUMNS off a row: the row without them, the open change
+ * (or null) and the last check against RetailPilot (or null).
+ */
+function withoutChangeColumns({ rk_values, rk_checked_at, rc_status, rc_baseline, rc_current_values, rc_fingerprint, rc_detected_at, ...doc }) {
   // Once unlocked and not in Tally, the sync applies the change by itself.
   const frozen = Number(doc.is_approved) || doc.VoucherNo;
   const change = frozen
@@ -119,7 +125,11 @@ function withoutChangeColumns({ rc_status, rc_baseline, rc_current_values, rc_fi
         detected_at: rc_detected_at,
       })
     : null;
-  return { doc, retailpilot_change: change };
+  return {
+    doc,
+    retailpilot_change: change,
+    retailpilot_check: rk_values ? checkAgainst(purchaseValues(doc), { rk_values, rk_checked_at }) : null,
+  };
 }
 
 /** The RetailPilot sync payload (uppercase keys) as purchase columns. */
@@ -422,12 +432,13 @@ class PurchaseRepository {
           }
 
           const parsedDocs = docs.map(({ retailpilot_source, ...row }) => {
-            const { doc, retailpilot_change } = withoutChangeColumns(row);
+            const { doc, retailpilot_change, retailpilot_check } = withoutChangeColumns(row);
             return {
               ...this._parsePurchaseDoc(doc),
               ...retailPilotSeries(retailpilot_source),
               discrepancies: discrepanciesFor(doc, retailpilot_source),
               retailpilot_change,
+              retailpilot_check,
               tally_response: {
                 voucher_no: doc.VoucherNo || null,
                 invoice_value: doc.InvoiceValue || null,
@@ -480,12 +491,13 @@ class PurchaseRepository {
           }
 
           const { retailpilot_source, ...row } = docs[0];
-          const { doc, retailpilot_change } = withoutChangeColumns(row);
+          const { doc, retailpilot_change, retailpilot_check } = withoutChangeColumns(row);
           const parsedDoc = {
             ...this._parsePurchaseDoc(doc),
             ...retailPilotSeries(retailpilot_source),
             discrepancies: discrepanciesFor(doc, retailpilot_source),
             retailpilot_change,
+            retailpilot_check,
             voucher_no: doc.VoucherNo || null,
             invoice_value: doc.InvoiceValue || null,
             supplier_name: doc.SupplierName || null,
@@ -1241,6 +1253,15 @@ class PurchaseRepository {
     }
     const action = String(existing.ts) === String(row.ts) ? "unchanged" : "updated";
     return { action, purchase_id: existing.purchase_id, changed_after_approval };
+  }
+
+  /** Keeps RetailPilot's values of a sync: [{ purchase_id, payload }]. */
+  saveRetailPilotChecks(entries) {
+    return saveChecks(
+      (sql, params) => this._q(sql, params),
+      "purchase",
+      entries.map((e) => ({ id: e.purchase_id, values: purchaseValues(retailPilotRow(e.payload)) }))
+    );
   }
 
   /**

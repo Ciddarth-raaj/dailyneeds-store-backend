@@ -169,14 +169,30 @@ class RetailPilotPurchaseSync {
 
       const counts = { inserted: 0, updated: 0, unchanged: 0, approved: 0 };
       const correctionsKept = [];
+      const checked = [];
       for (const p of purchases) {
         const r = await this.purchaseUsecase.upsertRetailPilotPurchase(p);
+        if (r.purchase_id) checked.push({ purchase_id: r.purchase_id, payload: p });
         counts[r.action] += 1;
         bill(p, r.action);
         noteChange(p, r);
         if (r.action === "updated" && r.kept && r.kept.length) {
           correctionsKept.push({ invoice_slug: p.MRC_NO, mrc_ref: p.MRC_REF, outlet: p.STORE_ID, purchase_id: r.purchase_id, fields: r.kept });
         }
+      }
+
+      try {
+        if (this.purchaseUsecase.saveRetailPilotChecks) await this.purchaseUsecase.saveRetailPilotChecks(checked);
+      } catch (err) {
+        // Only the "last checked" line: the bills themselves are saved.
+        logger.Log({
+          level: logger.LEVEL.ERROR,
+          component: "USECASE.RETAILPILOT_PURCHASE_SYNC",
+          code: "USECASE.RETAILPILOT_PURCHASE_SYNC.CHECKS",
+          description: err.toString(),
+          category: "",
+          ref: {},
+        });
       }
 
       return {

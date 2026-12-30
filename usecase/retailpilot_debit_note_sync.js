@@ -114,6 +114,7 @@ class RetailPilotDebitNoteSync {
 
       const counts = { inserted: 0, updated: 0, unchanged: 0, approved: 0, kept: 0 };
       const notes = [];
+      const checked = [];
       // Debit notes the sync does not write that RetailPilot changed or
       // cancelled since (utils/retailpilot_change.js), for Accounts.
       const changedAfterApproval = [];
@@ -144,6 +145,7 @@ class RetailPilotDebitNoteSync {
         }
         counts[r.action] += 1;
         noteChange(d, r);
+        if (r.debit_note_id) checked.push({ debit_note_id: r.debit_note_id, payload: d });
         notes.push({
           recon_slug: d.MPRH_PR_NO,
           refno: d.MPRH_PR_REFNO,
@@ -159,7 +161,22 @@ class RetailPilotDebitNoteSync {
       }
 
       for (const d of mapped.inactive) {
-        noteChange(d, await this.debitNoteRepo.trackInactiveRetailPilotDebitNote(d, { write: !dryRun }));
+        const r = await this.debitNoteRepo.trackInactiveRetailPilotDebitNote(d, { write: !dryRun });
+        noteChange(d, r);
+        if (r) checked.push({ debit_note_id: r.debit_note_id, status: d.STATUS });
+      }
+      try {
+        if (!dryRun && this.debitNoteRepo.saveRetailPilotChecks) await this.debitNoteRepo.saveRetailPilotChecks(checked);
+      } catch (err) {
+        // Only the "last checked" line: the bills themselves are saved.
+        logger.Log({
+          level: logger.LEVEL.ERROR,
+          component: "USECASE.RETAILPILOT_DEBIT_NOTE_SYNC",
+          code: "USECASE.RETAILPILOT_DEBIT_NOTE_SYNC.CHECKS",
+          description: err.toString(),
+          category: "",
+          ref: {},
+        });
       }
 
       // What was written must be findable again by its slug. When it is not -

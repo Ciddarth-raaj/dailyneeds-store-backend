@@ -223,4 +223,38 @@ function openChange({ status, baseline, current_values, fingerprint, detected_at
   return { fingerprint, detected_at, changes: describeChanges(from, to) };
 }
 
-module.exports = { TOLERANCE, comparable, describeChanges, detectChange, detectDebitNoteChange, openChange };
+/** RetailPilot's values to keep for checkAgainst(). */
+const purchaseValues = (row) => comparable(sourceOf(row));
+
+const sameText = (a, b) => String(a || "").trim().toUpperCase() === String(b || "").trim().toUpperCase();
+
+/**
+ * A bill as it is shown now against RetailPilot's values of the last sync.
+ * The supplier id is left out: a bill read back from Tally can carry another
+ * id for the same supplier, and a real change of supplier is an open change.
+ *
+ * @param held   purchaseValues() / debitNoteValues() of the bill
+ * @param stored { rk_values, rk_checked_at } from retailpilot_check
+ * @returns {{ checked_at, differences }} or null when never checked
+ */
+function checkAgainst(held, { rk_values, rk_checked_at }) {
+  const latest = parse(rk_values);
+  if (!latest) return null;
+  const current = { ...latest, supplier_id: held.supplier_id, supplier_name: held.supplier_name };
+  if (!current.supplier_gstn) current.supplier_gstn = held.supplier_gstn;
+  if (sameText(current.mmh_dist_bill_no, held.mmh_dist_bill_no)) current.mmh_dist_bill_no = held.mmh_dist_bill_no;
+  return { checked_at: rk_checked_at, differences: describeChanges(held, current) };
+}
+
+module.exports = {
+  ACTIVE,
+  TOLERANCE,
+  comparable,
+  describeChanges,
+  detectChange,
+  detectDebitNoteChange,
+  openChange,
+  purchaseValues,
+  debitNoteValues,
+  checkAgainst,
+};

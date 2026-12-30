@@ -28,12 +28,13 @@ const MIGRATIONS = [
   "20261205130000-retailpilot-purchase-sync-permission",
   "20261206120000-purchase-audit-log",
   "20270220120000-purchase-retailpilot-change",
+  "20270222120000-retailpilot-check",
 ];
 
 const BASE_SCHEMA = `
   SET FOREIGN_KEY_CHECKS = 0;
   DROP TABLE IF EXISTS purchase, purchase_internal, purchase_tally_response, gst_tally_purchase,
-    gst_tally_purchase_internal, outlets, all_permissions, permissions, purchase_audit_log, purchase_retailpilot_change;
+    gst_tally_purchase_internal, outlets, all_permissions, permissions, purchase_audit_log, purchase_retailpilot_change, retailpilot_check;
   SET FOREIGN_KEY_CHECKS = 1;
   CREATE TABLE outlets (outlet_id INT PRIMARY KEY, outlet_name VARCHAR(100), retailpilot_id VARCHAR(50) NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8;
   CREATE TABLE purchase (
@@ -742,6 +743,25 @@ describe("RetailPilot purchase sync, as SQL", { skip: !URL && "RP_TEST_MYSQL is 
     assert.equal((await q("SELECT COUNT(*) n FROM purchase_retailpilot_change WHERE purchase_id = ?", [id]))[0].n, 0);
     await approve(id);
     assert.deepEqual((await run()).changed_after_approval, []);
+  });
+
+  it("every synced bill says when it was checked, and is compared as it stands now", async () => {
+    const C = rpRow({ invoice_slug: "INV-CHECK", mrc_no: 6502 });
+    setRows(C);
+    await run({ dryRun: true });
+    await run();
+    const id = (await byslug("INV-CHECK")).purchase_id;
+    const check = async () => (await a.purchaseRepo.getById(id)).data.retailpilot_check;
+    assert.deepEqual((await check()).differences, []);
+    assert.ok((await check()).checked_at);
+    // Accounts correct it after the sync: no new sync needed to see it.
+    await screenSave(id, { supplier_gstn: "34ZZZZZ0000Z1Z5" });
+    assert.deepEqual((await check()).differences, [{ field: "Supplier GSTIN", type: "text", from: "34ZZZZZ0000Z1Z5", to: "34AAAAA0000A1Z5" }]);
+    await q("UPDATE retailpilot_check SET checked_at = '2026-01-01' WHERE record_id = ?", [id]);
+    await run();
+    assert.ok(new Date((await check()).checked_at) > new Date("2026-06-01"), "an unchanged bill is checked again too");
+    assert.equal((await a.purchaseRepo.getById(101)).data.retailpilot_check, null, "a GoFrugal bill never is");
+    assert.ok((await a.purchaseRepo.getAll({})).data.find((p) => p.mmh_mrc_no === "INV-CHECK").retailpilot_check);
   });
 
   // -------------------------------------------------------------- rollback

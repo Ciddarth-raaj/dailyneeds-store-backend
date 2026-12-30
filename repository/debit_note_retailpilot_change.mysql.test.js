@@ -13,14 +13,13 @@ const fs = require("fs");
 const path = require("path");
 
 const URL = process.env.RP_TEST_MYSQL;
-const migration = fs.readFileSync(
-  path.join(__dirname, "../migrations/mysql/migrations/sqls/20270221120000-debit-note-retailpilot-change-up.sql"),
-  "utf8"
-);
+const migration = ["20270221120000-debit-note-retailpilot-change", "20270222120000-retailpilot-check"]
+  .map((m) => fs.readFileSync(path.join(__dirname, `../migrations/mysql/migrations/sqls/${m}-up.sql`), "utf8"))
+  .join("\n");
 const overlay = ["mmh_dist_bill_dt date NULL", "mmh_dist_bill_no varchar(50) NULL"].join(", ");
 const SCHEMA = `
   SET FOREIGN_KEY_CHECKS = 0;
-  DROP TABLE IF EXISTS debit_note, debit_note_internal, debit_note_tally_response, debit_note_retailpilot_change,
+  DROP TABLE IF EXISTS debit_note, debit_note_internal, debit_note_tally_response, debit_note_retailpilot_change, retailpilot_check,
     purchase, purchase_internal, purchase_tally_response, gst_tally_purchase, gst_tally_purchase_internal, outlets;
   SET FOREIGN_KEY_CHECKS = 1;
   CREATE TABLE outlets (outlet_id INT PRIMARY KEY, outlet_name VARCHAR(100));
@@ -160,5 +159,19 @@ describe("debit notes changed in RetailPilot after approval", { skip: !URL && "R
     await q("UPDATE debit_note SET sgst = ?, cgst = ?, tot_sgst_amt = 22.5, tot_cgst_amt = 22.5 WHERE debit_note_id = ?", [lines, lines, id]);
     assert.deepEqual((await run()).changed_after_approval, []);
     assert.equal(await shown("REC-S"), null);
+  });
+
+  it("says when it was last checked: matching, corrected by Accounts, and cancelled", async () => {
+    const check = async (slug) => (await repo.getAll({})).data.find((d) => d.mprh_pr_no === slug).retailpilot_check;
+    rows = [row({ recon_slug: "REC-C", seq: 1900 })];
+    await run();
+    assert.ok((await check("REC-C")).checked_at);
+    assert.deepEqual((await check("REC-C")).differences, []);
+    await q("UPDATE debit_note SET supplier_gstn = '34ZZZZZ0000Z1Z5' WHERE mprh_pr_no = 'REC-C'");
+    assert.deepEqual((await check("REC-C")).differences.map((d) => d.field), ["Supplier GSTIN"]);
+    await q("UPDATE debit_note SET supplier_gstn = '34AAAAA0000A1Z5' WHERE mprh_pr_no = 'REC-C'");
+    rows = [row({ recon_slug: "REC-C", seq: 1900, status: "CANCELLED" })];
+    await run();
+    assert.deepEqual((await check("REC-C")).differences, [{ field: "Status", type: "text", from: "Active", to: "CANCELLED" }]);
   });
 });
