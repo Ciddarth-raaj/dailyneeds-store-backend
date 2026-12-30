@@ -22,7 +22,7 @@ require("dotenv").config();
  *   RETAILPILOT_DEBIT_NOTE_SYNC_ENABLED  the debit note pull at 9:00, 14:00
  *                                and 17:00 Asia/Kolkata. ON unless set to "false".
  *   RETAILPILOT_DEBIT_NOTE_LOOKBACK_DAYS days re-read on every debit note run
- *                                (default 3)
+ *                                (default 90)
  *   RETAILPILOT_GRN_OUTLET_ID    the outlet whose RetailPilot purchases are the
  *                                GRN pages' GRNs (default 2, the warehouse)
  *   RETAILPILOT_STOCK_SYNC_ENABLED     the daily 6:00 Asia/Kolkata pull of batch
@@ -77,7 +77,7 @@ module.exports = {
   debitNoteSyncEnabled:
     String(process.env.RETAILPILOT_DEBIT_NOTE_SYNC_ENABLED || "").toLowerCase() !== "false",
   debitNoteLookbackDays:
-    Number.isInteger(debitNoteLookback) && debitNoteLookback >= 0 ? debitNoteLookback : 3,
+    Number.isInteger(debitNoteLookback) && debitNoteLookback >= 0 ? debitNoteLookback : 90,
   pageSize: 2000,
   timeoutMs: 60000,
 };

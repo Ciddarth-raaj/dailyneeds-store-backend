@@ -159,7 +159,7 @@ describe("marking a RetailPilot change as dealt with", () => {
   });
 });
 
-it("the scheduled sync looks back 90 days unless the server says otherwise", () => {
+it("the scheduled purchase and debit note syncs look back 90 days unless the server says otherwise", () => {
   const { execFileSync } = require("child_process");
   const lookback = (v) =>
     execFileSync(process.execPath, ["-e", "process.stdout.write(String(require('./config/retailpilot').purchaseLookbackDays))"], {
@@ -168,4 +168,9 @@ it("the scheduled sync looks back 90 days unless the server says otherwise", () 
     }).toString();
   assert.match(lookback(""), /90$/);
   assert.match(lookback("7"), /7$/);
+  const debitNotes = execFileSync(process.execPath, ["-e", "process.stdout.write(String(require('./config/retailpilot').debitNoteLookbackDays))"], {
+    cwd: require("path").join(__dirname, ".."),
+    env: { ...process.env, RETAILPILOT_DEBIT_NOTE_LOOKBACK_DAYS: "" },
+  }).toString();
+  assert.match(debitNotes, /90$/);
 });

@@ -46,9 +46,10 @@ const SYNCED_STATUSES = ["SUBMITTED", "SUPPLIER_FULFILLED"];
  *     (basic_cost less the line's discount spread over its quantity) - the
  *     purchase sync's taxable, per unit. unit_cost is that figure with GST
  *     added, so this only removes unit_cost's 2-decimal rounding.
- *   - a cost variance (line_value is a price difference, not qty x
- *     unit_cost) or a stock return (no invoice line): GST taken out of
- *     line_value, which includes it.
+ *   - a price difference (a cost variance, or a MANUAL debit note: its
+ *     line_value is not qty x unit_cost) or a stock return (no invoice
+ *     line): GST taken out of line_value, which includes it. Warehouse 1710
+ *     claims Rs 1 on each of 960 pieces: Rs 960, not 960 x their cost.
  *
  * rated is false for a line no rate was found for: it is counted at 0% and
  * reported.
@@ -64,7 +65,7 @@ function buildDebitNoteQuery(days) {
   return `
 WITH dn AS (
   SELECT i.id AS item_id, i.article_id AS article_id, i.line_item_index AS lii,
-    i.line_value AS line_value, i.discrepancy_qty AS discrepancy_qty,
+    i.line_value AS line_value, i.unit_cost AS unit_cost, i.discrepancy_qty AS discrepancy_qty,
     r.slug AS recon_slug, r.fy AS fy, r.seq AS seq, r.status AS status,
     r.discrepancy_type AS discrepancy_type, r.store_id AS store_id,
     r.supplier_id AS supplier_id, r.created_at AS created_at,
@@ -108,6 +109,7 @@ line AS (
   SELECT m.*,
     CASE
       WHEN m.discrepancy_type <> 'COST_QC_VARIANCE' AND m.basic_cost IS NOT NULL AND m.inv_qty > 0
+        AND ABS(m.line_value - m.discrepancy_qty * m.unit_cost) <= 1
         THEN round((m.discrepancy_qty * GREATEST(m.basic_cost - m.inv_discount / m.inv_qty, 0))::numeric, 2)
       ELSE round((m.line_value / (1 + (m.cgst_rate + m.sgst_rate + m.igst_rate + m.cess_rate)/100.0))::numeric, 2)
     END AS taxable

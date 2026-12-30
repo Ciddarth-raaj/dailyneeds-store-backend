@@ -2711,7 +2711,7 @@ class Server {
     // 9:00 AM, 2:00 PM AND 5:00 PM (Asia/Kolkata) - pull debit notes from
     // RetailPilot into the Debit Note screen (replaces the GoFrugal
     // POST /debit-note/bulk import). Each run re-reads the look-back window
-    // (RETAILPILOT_DEBIT_NOTE_LOOKBACK_DAYS, default 3). On unless
+    // (RETAILPILOT_DEBIT_NOTE_LOOKBACK_DAYS, default 90). On unless
     // RETAILPILOT_DEBIT_NOTE_SYNC_ENABLED=false; POST /debit-note/retailpilot-sync
     // runs it by hand either way.
     if (require("./config/retailpilot").debitNoteSyncEnabled) {

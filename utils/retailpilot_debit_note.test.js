@@ -42,6 +42,12 @@ describe("buildDebitNoteQuery", () => {
     assert.doesNotMatch(q, /INTERVAL/);
   });
 
+  it("counts quantity x cost only when the claim is for the goods, not a price difference", () => {
+    const q = buildDebitNoteQuery(3).replace(/\s+/g, " ");
+    assert.match(q, /i\.unit_cost AS unit_cost/);
+    assert.match(q, /AND m\.inv_qty > 0 AND ABS\(m\.line_value - m\.discrepancy_qty \* m\.unit_cost\) <= 1 THEN round\(\(m\.discrepancy_qty/);
+  });
+
   it("refuses anything but a non-negative integer", () => {
     for (const bad of [-1, 1.5, "3", null, undefined, NaN]) {
       assert.throws(() => buildDebitNoteQuery(bad));
