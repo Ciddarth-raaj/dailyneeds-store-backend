@@ -2010,6 +2010,11 @@ class Server {
       this.sensitive,
       this.dashboardScope
     );
+    // "Send to store groups now" on that report's page: the 9:30 am missing
+    // punch PDFs on demand. Administrators only.
+    const missingPunchStoreReportRouter = require("./routes/missing_punch_store_report")(
+      this.missingPunchStoreReport
+    );
     // The Shift Change Eligibility Report: read-only rows and their Excel
     // export, behind the SAME Global Dashboard resolver, so a branch user
     // sees their own outlet here and nothing more. The export needs a second
@@ -2536,6 +2541,7 @@ class Server {
     app.use("/", attendanceCalculationRouter.getRouter());
     app.use("/", attendanceDashboardRouter.getRouter());
     app.use("/", attendanceMissingRouter.getRouter());
+    app.use("/", missingPunchStoreReportRouter.getRouter());
     app.use("/", attendanceShiftChangeReportRouter.getRouter());
     app.use("/", attendanceShiftChangeBlockRouter.getRouter());
     app.use("/", attendanceOtHistoricalReviewRouter.getRouter());

@@ -133,6 +133,22 @@ describe("missing punch PDF per store", () => {
     assert.match(r.msg, /No store: no Telegram group/);
   });
 
+  it("a second run while one is sending is refused; a later one is not", async () => {
+    let release;
+    const { uc, sent } = setup({
+      rows: [row(1, 3, "ECR")],
+      outlets: [{ outlet_id: 3, outlet_code: "DN2" }],
+      send: () => new Promise((r) => { release = r; }),
+    });
+    const first = uc.run({ today: "2026-12-31" });
+    assert.equal((await uc.run({ today: "2026-12-31" })).code, 409);
+    while (!release) await new Promise((r) => setImmediate(r));
+    release();
+    assert.equal((await first).code, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(uc.running, false);
+  });
+
   it("nothing missing: nothing sent and no browser started", async () => {
     const { uc, sent, browsers } = setup({ rows: [] });
     assert.equal((await uc.run({ today: "2026-12-31" })).code, 200);
