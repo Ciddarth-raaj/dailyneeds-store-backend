@@ -50,6 +50,7 @@ class MissingPunchStoreReport {
     this.pdf = pdf;
     this.telegram = telegram;
     this.logo = loadLogo();
+    this.running = false;
   }
 
   /** Map of outlet_id -> chat id. */
@@ -96,7 +97,18 @@ class MissingPunchStoreReport {
     return data.filter((r) => !locked.has(key(r.employee_id, r.attendance_date.slice(0, 4), r.attendance_date.slice(5, 7))));
   }
 
-  async run({ today = null } = {}) {
+  /** One run at a time, so the button and the 9:30 am job cannot both send. */
+  async run(options) {
+    if (this.running) return { code: 409, msg: "The missing punch PDFs are already being sent" };
+    this.running = true;
+    try {
+      return await this.send(options);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  async send({ today = null } = {}) {
     const on = today || istToday();
     const date = addDays(on, -1);
     const data = await this.openRows(on, date);
