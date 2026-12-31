@@ -453,6 +453,15 @@ class EmployeeMasterRepository {
     return res.affectedRows;
   }
 
+  /** An ACTIVE employee has no resignation date; one left by an unrecorded rejoin is cleared. */
+  async clearResignationDate(tx, employeeId) {
+    const res = await tx.query(
+      `UPDATE new_employee SET resignation_date = NULL WHERE employee_id = ? AND status = ?`,
+      [employeeId, STATUS.ACTIVE]
+    );
+    return res.affectedRows;
+  }
+
   /** The corrected date on the master row of an employee who has left. */
   async setResignationDate(tx, employeeId, resignationDate) {
     const res = await tx.query(

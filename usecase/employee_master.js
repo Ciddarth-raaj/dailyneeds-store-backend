@@ -82,6 +82,13 @@ const EXPECTED = {
 
 const { decideRehire } = require("../utils/rehire_gate");
 
+/** Active, latest period closed, and `joinedOn` falls after that period's known end. */
+function isUnrecordedRejoin(employee, latest, joinedOn) {
+  if (Number(employee.status) !== STATUS.ACTIVE || !latest || latest.period_state !== "closed") return false;
+  const ended = dateOnly(latest.ended_on);
+  return ended !== null && joinedOn !== null && joinedOn > ended;
+}
+
 class ValidationError extends Error {
   constructor(message, code = 422) {
     super(message);
@@ -944,6 +951,15 @@ class EmployeeMasterUsecase {
         throw new ValidationError("nothing to change");
       }
 
+      if (isUnrecordedRejoin(employee, current, joinedOn)) {
+        return this._recordMissingRejoin(tx, employee, current, joinedOn, {
+          actorEmployeeId,
+          historical,
+          reasonText,
+          source,
+        });
+      }
+
       // The row is locked above, so a 0 here only means the master already
       // held this date and the period did not - which is exactly a mismatch
       // this action exists to repair.
@@ -987,6 +1003,60 @@ class EmployeeMasterUsecase {
     });
   }
 
+  /**
+   * AN UNRECORDED REJOIN: active on the master, latest period closed. The old
+   * status endpoint brought people back this way without `rejoinEmployee`;
+   * Rejoin refuses them (already active) and Resign has nothing to close.
+   * A joining date later than that period's end is their rejoin date, so C1c
+   * opens the missing period from it. The closed period is not touched. The
+   * rehire gate still applies: an exit assessed NO / CONDITIONAL is refused.
+   */
+  async _recordMissingRejoin(tx, employee, previous, joinedOn, { actorEmployeeId, historical, reasonText, source }) {
+    const employeeId = employee.employee_id;
+    if (this.rehireGate) {
+      const assessment = await this.rehireGate.rehireForExitTx(tx, employeeId, dateOnly(previous.ended_on));
+      const decision = decideRehire({ assessment, canApprove: false });
+      if (!decision.allowed) {
+        const err = new ConflictError(decision.message);
+        err.httpCode = 403;
+        err.detail = { error: decision.code, rehire_eligibility: assessment.eligibility };
+        throw err;
+      }
+    }
+    await this.repo.setJoiningDate(tx, employeeId, joinedOn);
+    await this.repo.clearResignationDate(tx, employeeId);
+    const outcome = await this._reconcile(tx, employeeId, "rejoin", actorEmployeeId);
+    await this._revokeIfOwed(tx, outcome);
+    // The same audited event a correction writes: who, why, old and new date.
+    const period = await this.lifecycle.correctJoinedOn(employeeId, joinedOn, {
+      tx,
+      actorEmployeeId,
+      audit: {
+        source,
+        historical_correction: historical,
+        correction_reason: reasonText || null,
+        previous_date_of_joining: dateOnly(employee.date_of_joining),
+        new_date_of_joining: joinedOn,
+      },
+    });
+    await this._enqueueMembership(tx, employeeId, JOB_REASON.REJOINED, actorEmployeeId);
+    this._log(logger.LEVEL.INFO, "UNRECORDED-REJOIN", `employee ${employeeId} missing rejoin recorded from ${joinedOn}`, {
+      employeeId,
+      actorEmployeeId,
+      source,
+    });
+    return {
+      code: 200,
+      employee_id: employeeId,
+      period_no: period.period_no,
+      previous_joined_on: null,
+      joined_on: joinedOn,
+      needs_review: period.needs_review,
+      historical_correction: historical,
+      rejoin_recorded: true,
+    };
+  }
+
   /* ==================================================================== */
   /*  resign                                                              */
   /* ==================================================================== */
@@ -1021,13 +1091,26 @@ class EmployeeMasterUsecase {
         await this._reconcile(tx, employeeId, "create", actorEmployeeId);
         current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
       }
-      // A CLOSED latest period is NOT repaired: whether they rejoined, and
-      // when, is a fact only HR has.
+      // AN UNRECORDED REJOIN whose date the master already holds: a joining
+      // date later than the closed period's end. Opened from that date.
+      if (current && isUnrecordedRejoin(employee, current, dateOnly(employee.date_of_joining))) {
+        await this._reconcile(tx, employeeId, "rejoin", actorEmployeeId);
+        current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      }
+      // Otherwise a CLOSED latest period is NOT repaired here: when they
+      // rejoined is a fact only HR has, so the message asks for it.
       if (!current || current.period_state !== "open") {
         const closedOn = current ? dateOnly(current.ended_on) : null;
+        if (closedOn) {
+          throw new ConflictError(
+            `employee ${employeeId} is active, but their last employment ended on ${closedOn} and no rejoin was ` +
+              `recorded. If they came back, correct the Date of Joining to the day they rejoined (after ` +
+              `${closedOn}), then record the resignation.`
+          );
+        }
         throw new ConflictError(
           `employee ${employeeId} has no open employment period to close` +
-            (current ? ` (the latest one is already closed${closedOn ? `, ended ${closedOn}` : ""})` : "") +
+            (current ? ` (the latest one is already closed, with no end date)` : "") +
             `; the lifecycle data disagrees with the master and must be reviewed before a resignation is recorded.`
         );
       }

@@ -131,6 +131,14 @@ function makeMasterRepo(world) {
       record(tx, () => world.employees.set(Number(id), before));
       return 1;
     },
+    async clearResignationDate(tx, id) {
+      const e = world.employees.get(Number(id));
+      if (!e || Number(e.status) !== 1) return 0;
+      const before = { ...e };
+      e.resignation_date = null;
+      record(tx, () => world.employees.set(Number(id), before));
+      return 1;
+    },
     async findResignBlockers(_tx, id) {
       return world.pending.filter((b) => b.employee_id === Number(id));
     },
@@ -874,9 +882,68 @@ describe("Resign when the lifecycle data disagrees with the master", () => {
     world.employees.get(1865).status = 1;
     await assert.rejects(
       () => uc.resignEmployee(1865, { resignation_date: "2024-06-30" }),
-      /already closed, ended 2024-05-31/
+      /ended on 2024-05-31 and no rejoin was recorded.*correct the Date of Joining/
     );
     assert.equal(world.periods.length, 1);
+  });
+
+  /** Left on 2024-05-31, then set active by the old status endpoint. */
+  const unrecordedRejoin = async () => {
+    const { world, uc } = build();
+    legacy(world);
+    await uc.resignEmployee(1865, { resignation_date: "2024-05-31" });
+    world.employees.get(1865).status = 1;
+    return { world, uc };
+  };
+  const spells = (world) => world.periods.map((p) => [p.period_no, p.period_state, p.joined_on, p.ended_on]);
+
+  it("a joining date after the closed period records the missing rejoin; Resign then works", async () => {
+    const { world, uc } = await unrecordedRejoin();
+    const out = await uc.correctJoiningDate(1865, { date_of_joining: "2024-09-02" }, { actorEmployeeId: 7 });
+    assert.equal(out.rejoin_recorded, true);
+    assert.deepEqual(spells(world), [
+      [1, "closed", "2023-09-15", "2024-05-31"],
+      [2, "open", "2024-09-02", null],
+    ]);
+    assert.equal(world.employees.get(1865).date_of_joining, "2024-09-02");
+    assert.equal(world.employees.get(1865).resignation_date, null);
+    const audit = world.events.at(-1);
+    assert.equal(audit.actor_employee_id, 7);
+    assert.equal(audit.detail.previous_date_of_joining, "2023-09-15");
+
+    await uc.resignEmployee(1865, { resignation_date: "2024-12-08" });
+    assert.deepEqual(spells(world)[1], [2, "closed", "2024-09-02", "2024-12-08"]);
+  });
+
+  it("Resign uses a rejoin date the master already holds", async () => {
+    const { world, uc } = await unrecordedRejoin();
+    world.employees.get(1865).date_of_joining = "2024-09-02";
+    await uc.resignEmployee(1865, { resignation_date: "2024-12-08" });
+    assert.deepEqual(spells(world), [
+      [1, "closed", "2023-09-15", "2024-05-31"],
+      [2, "closed", "2024-09-02", "2024-12-08"],
+    ]);
+  });
+
+  it("does not record a rejoin past an exit assessed not fit for rehire, and is atomic", async () => {
+    const { world, uc } = await unrecordedRejoin();
+    const before = world.snapshot();
+    uc.rehireGate = { rehireForExitTx: async () => ({ eligibility: "NO" }) };
+    await assert.rejects(() => uc.correctJoiningDate(1865, { date_of_joining: "2024-09-02" }), /NOT fit for rehire/);
+    uc.rehireGate = null;
+    world.failNextEvent = true;
+    await assert.rejects(() => uc.correctJoiningDate(1865, { date_of_joining: "2024-09-02" }), /simulated event/);
+    assert.equal(world.snapshot(), before);
+  });
+
+  it("an old rejoin date still needs the historical permission and a reason", async () => {
+    const { world, uc } = await unrecordedRejoin();
+    uc.today = () => "2024-12-31";
+    const ask = (body, opts) => uc.correctJoiningDate(1865, { date_of_joining: "2024-09-02", ...body }, opts);
+    await assert.rejects(() => ask({}, {}), /30 days/);
+    await assert.rejects(() => ask({}, { mayCorrectHistorically: true }), /reason/i);
+    await ask({ correction_reason: "Rejoin was never recorded" }, { mayCorrectHistorically: true });
+    assert.equal(world.periods.length, 2);
   });
 });
 
