@@ -23,6 +23,21 @@ const STOCK_CHECKER_TELEGRAM_CHAT_ID =
 const OFFERS_V3_TELEGRAM_CHAT_ID = process.env.IS_TEST === "true" ? TEST_TELEGRAM_CHAT_ID : -1003706834707;
 
 /**
+ * Each store's own team group, by `outlets.outlet_code` ("WAREHOUSE" is
+ * constants/outlets.js WAREHOUSE_OUTLET_ID, whose code has varied). Used by the
+ * 9:30 am missing punch PDF. sendDocumentBuffer redirects to the test chat
+ * when IS_TEST is set, so these are not switched here.
+ */
+const STORE_TEAM_TELEGRAM_CHAT_IDS = Object.freeze({
+  WAREHOUSE: "-1004422582530",
+  DN1: "-1003970842072",
+  DN2: "-1004474545191",
+  DN3: "-1004360741537",
+  DN4: "-1003930801343",
+  DN5: "-1004330327070",
+});
+
+/**
  * TEMPORARY - DIGISME ATTENDANCE BRIDGE ONLY. REMOVE WITH THE BRIDGE.
  *
  * A personal chat, not a group: the DigiSME attendance sync is a ~10-day
@@ -60,6 +75,7 @@ module.exports = {
   TEST_TELEGRAM_CHAT_ID,
   STOCK_CHECKER_TELEGRAM_CHAT_ID,
   OFFERS_V3_TELEGRAM_CHAT_ID,
+  STORE_TEAM_TELEGRAM_CHAT_IDS,
   // Temporary; see the comment above. Goes when the bridge goes.
   DIGISME_ATTENDANCE_ALERT_CHAT_ID,
 };

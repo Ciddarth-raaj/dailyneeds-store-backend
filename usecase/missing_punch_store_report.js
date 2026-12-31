@@ -2,6 +2,8 @@ const fs = require("fs");
 const path = require("path");
 const logger = require("../utils/logger");
 const R = require("../utils/missing_punch_report");
+const { STORE_TEAM_TELEGRAM_CHAT_IDS } = require("../constants/telegram");
+const { WAREHOUSE_OUTLET_ID } = require("../constants/outlets");
 
 const A4 = { format: "A4", printBackground: true, preferCSSPageSize: true, margin: { top: "10mm", bottom: "10mm", left: "10mm", right: "10mm" } };
 
@@ -25,8 +27,7 @@ function loadLogo() {
  *
  * A STORE'S LIST GOES ONLY TO THAT STORE. The group is the active one in
  * Master -> Telegram Groups with that Outlet and "Missing punch" in "Used
- * for", else the group on the outlet itself (`outlets.telegram_chat_id`, where
- * its tickets go). A registered group with no Outlet is never used: there is
+ * for", else the store's team group in constants/telegram.js. A registered group with no Outlet is never used: there is
  * no saying whose list it should get.
  *
  * A store with nothing missing gets no message. One store failing does not
@@ -46,7 +47,10 @@ class MissingPunchStoreReport {
   async destinations() {
     const chats = new Map();
     for (const o of (await this.outletRepo.get()) || []) {
-      if (o.telegram_chat_id) chats.set(Number(o.outlet_id), String(o.telegram_chat_id));
+      const id = Number(o.outlet_id);
+      const key = id === WAREHOUSE_OUTLET_ID ? "WAREHOUSE" : String(o.outlet_code || "").trim().toUpperCase();
+      const chat = STORE_TEAM_TELEGRAM_CHAT_IDS[key];
+      if (chat) chats.set(id, chat);
     }
     const groups = (await this.registryRepo.getAll({ is_active: true })) || [];
     // Newest first, so walk backwards and let the newest win.
