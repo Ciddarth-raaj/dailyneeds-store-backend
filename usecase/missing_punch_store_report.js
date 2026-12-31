@@ -4,6 +4,11 @@ const logger = require("../utils/logger");
 const R = require("../utils/missing_punch_report");
 const { STORE_TEAM_TELEGRAM_CHAT_IDS } = require("../constants/telegram");
 const { WAREHOUSE_OUTLET_ID } = require("../constants/outlets");
+const { addDays } = require("../utils/attendance_engine");
+const { istToday } = require("../utils/istDate");
+
+/** The owner's start date: every punch missed since then is shown until fixed. */
+const START_DATE = "2026-12-01";
 
 const A4 = { format: "A4", printBackground: true, preferCSSPageSize: true, margin: { top: "10mm", bottom: "10mm", left: "10mm", right: "10mm" } };
 
@@ -21,21 +26,25 @@ function loadLogo() {
 }
 
 /**
- * The 9:30 am missing punch PDFs: yesterday's Missing Attendance - the same
- * population as the report screen and the 07:00 private alert - split by
- * store, each store's list sent to that store's own Telegram group.
+ * The 9:30 am missing punch PDFs: every Missing Attendance day from START_DATE
+ * to yesterday - the report screen's own population - split by store, each store's list sent to that store's own Telegram group.
  *
  * A STORE'S LIST GOES ONLY TO THAT STORE. The group is the active one in
  * Master -> Telegram Groups with that Outlet and "Missing punch" in "Used
  * for", else the store's team group in constants/telegram.js. A registered group with no Outlet is never used: there is
  * no saying whose list it should get.
  *
+ * SHOWN EVERY DAY UNTIL FIXED. An approved correction makes the day complete,
+ * so it leaves the list by itself. A payroll-locked month is left out: nobody
+ * can correct it any more, so it would be shown forever.
+ *
  * A store with nothing missing gets no message. One store failing does not
  * stop the others.
  */
 class MissingPunchStoreReport {
-  constructor({ attendanceMissingUsecase, registryRepo, outletRepo, pdf, telegram }) {
+  constructor({ attendanceMissingUsecase, findPayrollLockedPeriods, registryRepo, outletRepo, pdf, telegram }) {
     this.attendanceMissing = attendanceMissingUsecase;
+    this.findPayrollLockedPeriods = findPayrollLockedPeriods;
     this.registryRepo = registryRepo;
     this.outletRepo = outletRepo;
     this.pdf = pdf;
@@ -61,9 +70,36 @@ class MissingPunchStoreReport {
     return chats;
   }
 
+  /** The uncorrected days, oldest first, that can still be corrected. */
+  async openRows(on, date) {
+    // The report answers at most MAX_RANGE_DAYS at a time.
+    const data = [];
+    for (let from = START_DATE; from <= date; from = addDays(from, this.attendanceMissing.MAX_RANGE_DAYS)) {
+      const end = addDays(from, this.attendanceMissing.MAX_RANGE_DAYS - 1);
+      const part = await this.attendanceMissing.findMissingAttendance({
+        from_date: from,
+        to_date: end < date ? end : date,
+        today: on,
+        store_ids: null,
+        department_id: null,
+        employee_id: null,
+        work_shift_id: null,
+        search: null,
+      });
+      data.push(...part.data);
+    }
+    if (!data.length) return data;
+    const key = (id, year, month) => `${Number(id)}:${Number(year)}:${Number(month)}`;
+    const locked = new Set(
+      (await this.findPayrollLockedPeriods(data)).map((p) => key(p.employee_id, p.year, p.month))
+    );
+    return data.filter((r) => !locked.has(key(r.employee_id, r.attendance_date.slice(0, 4), r.attendance_date.slice(5, 7))));
+  }
+
   async run({ today = null } = {}) {
-    const { meta, data } = await this.attendanceMissing.getTelegramCandidates({ today });
-    const date = meta.effective_to_date;
+    const on = today || istToday();
+    const date = addDays(on, -1);
+    const data = await this.openRows(on, date);
     if (!data.length) return { code: 200, msg: "No missing punches", date, row_count: 0, sent: [], warnings: [] };
 
     const stores = new Map();
@@ -78,7 +114,7 @@ class MissingPunchStoreReport {
     const ready = [];
     for (const s of stores.values()) {
       if (s.id && chats.has(s.id)) ready.push(s);
-      else warnings.push(`${s.name}: no Telegram group set, ${s.rows.length} employee(s) not sent`);
+      else warnings.push(`${s.name}: no Telegram group set, ${s.rows.length} missing punch(es) not sent`);
     }
 
     const sent = [];
