@@ -886,10 +886,11 @@ class Server {
       // message, schedule, ledger or population rule has to move.
       miniAppUrl: process.env.ATTENDANCE_CORRECTION_MINI_APP_URL || null,
     });
-    // 9:30 am: yesterday's missing punches, one PDF per store, to that store's
-    // own Telegram group (cron below). Same population as the alert above.
+    // 9:30 am: missing punches not yet corrected, one PDF per store, to that
+    // store's own Telegram group (cron below). Same rule as the alert above.
     this.missingPunchStoreReport = require("./usecase/missing_punch_store_report")({
       attendanceMissingUsecase: this.attendanceMissingUsecase,
+      findPayrollLockedPeriods: (rows) => this.attendanceCalculationUsecase.findPayrollLockedPeriodsBulk(rows),
       registryRepo: this.telegramGroupRegistryRepo,
       outletRepo: this.outletRepo,
       pdf: require("./services/pdf"),
@@ -3405,7 +3406,7 @@ class Server {
       );
     }
 
-    // 9:30 AM everyday - yesterday's missing punches as a PDF, each store's to
+    // 9:30 AM everyday - missing punches not yet corrected as a PDF, each store's to
     // its own Telegram group. ON unless MISSING_PUNCH_STORE_TELEGRAM_ENABLED is
     // "false". Logged to api_sync_log as missing_punch_store_telegram.
     {

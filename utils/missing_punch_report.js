@@ -11,12 +11,14 @@ const { displayDate } = require("../usecase/attendance_missing_telegram");
 /** What is left to do about the row. An approved correction is no longer a row at all. */
 const actionText = (row) => (row.correction_request_pending ? "Waiting for approval" : "To be corrected");
 
+/** "5 missing punches, 3 employees" */
+function countText(rows) {
+  const people = new Set(rows.map((r) => r.employee_id)).size;
+  return `${rows.length} missing punch${rows.length === 1 ? "" : "es"}, ${people} employee${people === 1 ? "" : "s"}`;
+}
+
 function captionText({ store, date, rows }) {
-  return [
-    `Missing punch - ${displayDate(date)}`,
-    store,
-    `${rows.length} employee${rows.length === 1 ? "" : "s"}`,
-  ].join("\n");
+  return [`Missing punches not corrected, up to ${displayDate(date)}`, store, countText(rows)].join("\n");
 }
 
 function buildHtml({ store, date, rows, logoDataUri = null }) {
@@ -25,6 +27,7 @@ function buildHtml({ store, date, rows, logoDataUri = null }) {
       const pending = Boolean(r.correction_request_pending);
       return `<tr>
   <td class="num">${i + 1}</td>
+  <td class="nw">${esc(displayDate(r.attendance_date))}</td>
   <td class="num">${esc(r.employee_id)}</td>
   <td class="name">${esc(r.employee_name || "—")}</td>
   <td>${esc(r.designation_name || "—")}</td>
@@ -55,17 +58,17 @@ function buildHtml({ store, date, rows, logoDataUri = null }) {
   th { text-align: left; font-size: 9.5px; text-transform: uppercase; background: #e2e8f0; border: 1px solid #718096; padding: 5px; }
   td { border: 1px solid #a0aec0; padding: 5px; vertical-align: top; }
   tr { page-break-inside: avoid; }
-  .num { text-align: right; } .name { font-weight: bold; }
+  .nw { white-space: nowrap; } .num { text-align: right; } .name { font-weight: bold; }
   .todo { color: #c53030; font-weight: bold; } .wait { color: #c05621; }
 </style></head>
 <body>
 <header>
   <div class="brand">${logoDataUri ? `<div class="logo"><img src="${esc(logoDataUri)}" alt="Daily Needs"></div><div class="title">` : "<div>"}<h1>Missing Punch</h1><div class="store">${esc(store)}</div></div></div>
-  <div class="meta"><div class="day">${esc(displayDate(date))}</div>${rows.length} employee${rows.length === 1 ? "" : "s"}</div>
+  <div class="meta"><div class="day">Up to ${esc(displayDate(date))}</div>${esc(countText(rows))}</div>
 </header>
-<p class="note">These employees have an IN or OUT punch missing for this date. Please submit the attendance correction.</p>
+<p class="note">An IN or OUT punch is missing on each date below. Please submit the attendance correction. A date stays on this list every day until its correction is approved.</p>
 <table>
-<thead><tr><th class="num">#</th><th class="num">Emp ID</th><th>Name</th><th>Designation</th><th>Shift</th><th>Punches recorded</th><th>Correction</th></tr></thead>
+<thead><tr><th class="num">#</th><th>Date</th><th class="num">Emp ID</th><th>Name</th><th>Designation</th><th>Shift</th><th>Punches recorded</th><th>Correction</th></tr></thead>
 <tbody>
 ${lines}
 </tbody>
