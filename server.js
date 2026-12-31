@@ -886,6 +886,15 @@ class Server {
       // message, schedule, ledger or population rule has to move.
       miniAppUrl: process.env.ATTENDANCE_CORRECTION_MINI_APP_URL || null,
     });
+    // 9:30 am: yesterday's missing punches, one PDF per store, to that store's
+    // own Telegram group (cron below). Same population as the alert above.
+    this.missingPunchStoreReport = require("./usecase/missing_punch_store_report")({
+      attendanceMissingUsecase: this.attendanceMissingUsecase,
+      registryRepo: this.telegramGroupRegistryRepo,
+      outletRepo: this.outletRepo,
+      pdf: require("./services/pdf"),
+      telegram: require("./services/telegram")(),
+    });
     // THE TELEGRAM ATTENDANCE MINI APP.
     //
     // Two usecases, deliberately separate. The SESSION one is the only place
@@ -3392,6 +3401,27 @@ class Server {
         this.apiSyncLogger
           ? this.apiSyncLogger.wrapCron("open_returns_telegram", "/business-dashboard/open-returns/send", runOpenReturns)
           : runOpenReturns,
+        { preventOverlap: true }
+      );
+    }
+
+    // 9:30 AM everyday - yesterday's missing punches as a PDF, each store's to
+    // its own Telegram group. ON unless MISSING_PUNCH_STORE_TELEGRAM_ENABLED is
+    // "false". Logged to api_sync_log as missing_punch_store_telegram.
+    {
+      const runMissingPunchStores = async () => {
+        if (String(process.env.MISSING_PUNCH_STORE_TELEGRAM_ENABLED || "").toLowerCase() === "false") {
+          console.log("[CRON] missing_punch_store_telegram - MISSING_PUNCH_STORE_TELEGRAM_ENABLED is 'false'; nothing sent");
+          return { code: 200, msg: "Disabled" };
+        }
+        return this.missingPunchStoreReport.run();
+      };
+      this.cronService.register(
+        "missing_punch_store_telegram",
+        "30 9 * * *",
+        this.apiSyncLogger
+          ? this.apiSyncLogger.wrapCron("missing_punch_store_telegram", "/cron/missing-punch-store-report", runMissingPunchStores)
+          : runMissingPunchStores,
         { preventOverlap: true }
       );
     }
