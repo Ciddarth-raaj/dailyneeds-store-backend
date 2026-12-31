@@ -73,6 +73,11 @@ class DebitNoteUsecase {
     }
   }
 
+  /** Accounts dealt with what RetailPilot changed or cancelled. */
+  resolveRetailPilotChange(debitNoteId, fingerprint, actor = null) {
+    return this.debitNoteRepo.resolveRetailPilotChange(debitNoteId, fingerprint, actor);
+  }
+
   async deleteTallyResponse(VoucherNo) {
     try {
       const result = await this.debitNoteRepo.deleteTallyResponse(VoucherNo);

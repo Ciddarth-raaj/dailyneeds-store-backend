@@ -1,10 +1,32 @@
 const logger = require("../utils/logger");
+const { rewriteLegacyCodes, productIdsToLegacy, legacyToProductIds } = require("../utils/legacy_item_codes");
+const RPG = require("../utils/retailpilot_grn");
+const { mapWithConcurrency } = require("../utils/concurrency");
+const {
+  LATEST_GRN_LINE_EXPR,
+  parseLatestGrnLine,
+} = require("../utils/grnLatestLine");
 
 const TABLE = "stock_received";
 const GOFRUGAL_DTL = "medishopdb_MED_MRC_DTL";
 const GOFRUGAL_HDR = "medishopdb_MED_MRC_HDR";
 const GOFRUGAL_DIST = "medishopdb_MED_DISTRIBUTOR_MAST";
 const PRODUCT_OFFERS = "product_offers";
+const GRN_VERIFICATIONS = "grn_verifications";
+
+/**
+ * Products per `IN (...)` chunk in listLatestGrnPricingByProduct. Kept at or
+ * below MySQL's eq_range_index_dive_limit (200 by default): past that the
+ * optimizer costs the range from index statistics instead of dives and can
+ * abandon idx_med_mrc_dtl_item_code_mrc_no for a full table scan.
+ */
+const GRN_PRICING_CHUNK_SIZE = 200;
+/**
+ * Chunks in flight at once. The GoFrugal pool holds 10 connections
+ * (drivers/mysql_gofrugal.js); leaving most of them free keeps a Purchase Ref
+ * rebuild from blocking every other GoFrugal-backed request.
+ */
+const GOFRUGAL_QUERY_CONCURRENCY = 4;
 
 function normalizeItemCode(value) {
   if (value === null || value === undefined || value === "") {
@@ -130,6 +152,9 @@ function shapeStockReceivedProduct(row) {
     de_name: row.de_name != null ? row.de_name : null,
     de_display_name: row.de_display_name != null ? row.de_display_name : null,
     image_link: link,
+    pareto: row.de_bill_count_level != null ? row.de_bill_count_level : null,
+    purchase_uom: row.purchase_uom != null ? row.purchase_uom : null,
+    store_uom: row.store_uom != null ? row.store_uom : null,
   };
 }
 
@@ -195,19 +220,204 @@ function grnDetailItemRow(row, productMap) {
     mmd_pur_amount: parseOptionalNumber(
       row.MMD_PUR_AMOUNT ?? row.mmd_pur_amount
     ),
+    mmd_disc_per: parseOptionalNumber(row.MMD_DISC_PER ?? row.mmd_disc_per),
+    mmd_disc_amt: parseOptionalNumber(row.MMD_DISC_AMT ?? row.mmd_disc_amt),
+    mmd_ppur_rate: parseOptionalNumber(
+      row.MMD_PPUR_RATE ?? row.mmd_ppur_rate
+    ),
+    mmd_pmrp: parseOptionalNumber(row.MMD_PMRP ?? row.mmd_pmrp),
+    mmd_prev_pur_price: parseOptionalNumber(
+      row.MMD_PREV_PUR_PRICE ?? row.mmd_prev_pur_price
+    ),
     discount_amount,
     discount_pct,
     product,
   };
 }
 
+/**
+ * A verification row as the API hands it out.
+ *
+ * `verified_at_epoch` is seconds since the epoch, straight out of
+ * UNIX_TIMESTAMP, and becomes an ISO-8601 instant in UTC ("2026-09-17T
+ * 09:00:00Z"). That trailing Z is the whole point: it says WHICH instant the
+ * approval happened at, so nothing downstream has to assume the database
+ * server, the API host and the viewer share a time zone. The browser then
+ * renders it in Asia/Kolkata explicitly.
+ */
+/**
+ * Is this the unique key on grn_verifications refusing a second approval?
+ *
+ * Matched on the driver's ER_DUP_ENTRY / errno 1062 and nothing looser: the
+ * point of checking at all is to let EVERY other database error through
+ * rather than mistaking it for a duplicate.
+ */
+function isDuplicateKeyError(err) {
+  return err != null && (err.code === "ER_DUP_ENTRY" || err.errno === 1062);
+}
+
+function grnVerificationRow(row) {
+  if (!row) return null;
+  const epochRaw = row.verified_at_epoch ?? row.VERIFIED_AT_EPOCH;
+  const epoch = epochRaw != null && epochRaw !== "" ? Number(epochRaw) : null;
+  const verifiedAt =
+    epoch != null && Number.isFinite(epoch)
+      ? new Date(epoch * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+      : null;
+  return {
+    mmh_mrc_refno: row.mmh_mrc_refno ?? row.MMH_MRC_REFNO,
+    verified_by: row.verified_by ?? row.VERIFIED_BY ?? null,
+    verified_by_name: row.verified_by_name ?? row.VERIFIED_BY_NAME ?? null,
+    verified_at: verifiedAt,
+  };
+}
+
+/** RetailPilot and GoFrugal GRN headers as one list: a GRN No in both is
+ * RetailPilot's; newest date first, then highest GRN No. */
+function mergeHeaders(rp, gf) {
+  const rpRefnos = new Set(rp.map((h) => String(h.mmh_mrc_refno)));
+  const all = [...rp, ...gf.filter((h) => !rpRefnos.has(String(h.mmh_mrc_refno)))];
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : -1);
+  return all.sort((a, b) =>
+    String(b.mmh_mrc_dt || "").localeCompare(String(a.mmh_mrc_dt || "")) || num(b.mmh_mrc_refno) - num(a.mmh_mrc_refno)
+  );
+}
+
 class StockReceivedRepository {
-  constructor(mainDb, gofrugalDb) {
+  /**
+   * @param retailPilot optional { grnRepo, getStoreId: async () => store slug }
+   *   - the warehouse's RetailPilot purchases are GRNs too, read from the local
+   *   copy the 15-minute RetailPilot GRN sync keeps (repository/retailpilot_grn.js).
+   *   GRNs from before RetailPilot stay in the frozen GoFrugal copy; the GRN
+   *   lists show both, and a GRN No is looked up in RetailPilot first.
+   */
+  constructor(mainDb, gofrugalDb, retailPilot = null) {
     this.db = mainDb;
     this.gofrugalDb = gofrugalDb;
+    this.retailPilot = retailPilot;
   }
 
-  listGrnHeaders(filters = {}) {
+  // ---------------------------------------------------------------------
+  // RetailPilot GRNs
+  // ---------------------------------------------------------------------
+
+  async _rpStore() {
+    if (!this.retailPilot || !this.retailPilot.grnRepo) return null;
+    return (await this.retailPilot.getStoreId()) || null;
+  }
+
+  _logRp(code, err, ref = {}) {
+    logger.Log({
+      level: logger.LEVEL.ERROR,
+      component: "REPOSITORY.STOCK_RECEIVED",
+      code: `REPOSITORY.STOCK_RECEIVED.RP_${code}`,
+      description: err.toString(),
+      category: "",
+      ref,
+    });
+  }
+
+  async _rpHeaders(fromDate, toDate) {
+    const store = await this._rpStore();
+    if (!store) return [];
+    return (await this.retailPilot.grnRepo.listHeaders(store, fromDate, toDate)).map(grnHeaderRow);
+  }
+
+  async _rpSearch(term) {
+    const store = await this._rpStore();
+    if (!store) return [];
+    return (await this.retailPilot.grnRepo.searchHeaders(store, term)).map(grnHeaderRow);
+  }
+
+  async _rpDetail(refno) {
+    const store = await this._rpStore();
+    if (!store) return null;
+    const grnRepo = this.retailPilot.grnRepo;
+    const headerRaw = await grnRepo.headerByRefno(store, refno);
+    if (!headerRaw) return null;
+    const lines = await grnRepo.linesOf(headerRaw.mmh_mrc_no);
+    const prev = RPG.previousByArticle(
+      await grnRepo.previousLines(store, lines.map((l) => l.MMD_ITEM_CODE), headerRaw.entered_at)
+    );
+    const raw = lines.map((l) => ({ ...l, ...(prev.get(Number(l.MMD_ITEM_CODE)) || {}) }));
+    const productMap = await this._fetchProductsMap(raw.map((r) => normalizeItemCode(r.MMD_ITEM_CODE)).filter((id) => id != null));
+    const items = raw.map((r, i) => ({ ...grnDetailItemRow(r, productMap), line_no: i + 1 }));
+    const header = grnHeaderRow({ ...headerRaw, product_count: items.length });
+    return { header, items };
+  }
+
+  async _rpLinesByRange(fromDate, toDate) {
+    const store = await this._rpStore();
+    if (!store) return [];
+    const rows = await this.retailPilot.grnRepo.linesByRange(store, fromDate, toDate);
+    const productMap = await this._fetchProductsMap(rows.map((r) => normalizeItemCode(r.MMD_ITEM_CODE)).filter((id) => id != null));
+    return rows.map((row) => ({
+      mmh_mrc_refno: row.mmh_mrc_refno,
+      mmh_mrc_dt: normalizeCalendarDate(row.mmh_mrc_dt),
+      supplier_name: row.supplier_name,
+      ...grnDetailItemRow(row, productMap),
+    }));
+  }
+
+  // ---------------------------------------------------------------------
+  // GRN pages: RetailPilot and GoFrugal together
+  // ---------------------------------------------------------------------
+
+  /** Both sources; a GRN No in both is RetailPilot's. Newest first. */
+  async listGrnHeaders(filters = {}) {
+    const fromDate = filters.from_date != null && String(filters.from_date).trim() !== "" ? String(filters.from_date).trim() : null;
+    const toDate = filters.to_date != null && String(filters.to_date).trim() !== "" ? String(filters.to_date).trim() : null;
+    const [rp, gf] = await Promise.all([
+      this._rpHeaders(fromDate, toDate).catch((err) => {
+        this._logRp("LIST_GRN_HEADERS", err, { fromDate, toDate });
+        throw err;
+      }),
+      this._gfListGrnHeaders(filters),
+    ]);
+    return mergeHeaders(rp, gf);
+  }
+
+  async searchGrnHeaders(term, limit = 50) {
+    const cap = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const key = term != null ? String(term).trim() : "";
+    const [rp, gf] = await Promise.all([
+      this._rpSearch(key).catch((err) => {
+        this._logRp("SEARCH_GRN_HEADERS", err, { term: key });
+        throw err;
+      }),
+      this._gfSearchGrnHeaders(term, limit),
+    ]);
+    const merged = mergeHeaders(rp, gf);
+    // An exact GRN No first, as the GoFrugal search did.
+    merged.sort((a, b) => (String(b.mmh_mrc_refno) === key) - (String(a.mmh_mrc_refno) === key));
+    return merged.slice(0, cap);
+  }
+
+  async listGrnDetailByRefno(refno) {
+    const rp = await this._rpDetail(refno != null ? String(refno).trim() : "").catch((err) => {
+      this._logRp("GRN_DETAIL", err, { refno });
+      throw err;
+    });
+    return rp || this._gfListGrnDetailByRefno(refno);
+  }
+
+  async listGrnDetailItemsByDateRange(fromDate, toDate) {
+    const [rp, gf] = await Promise.all([
+      this._rpLinesByRange(fromDate, toDate).catch((err) => {
+        this._logRp("GRN_ISSUES_RANGE", err, { fromDate, toDate });
+        throw err;
+      }),
+      this._gfListGrnDetailItemsByDateRange(fromDate, toDate),
+    ]);
+    const rpRefnos = new Set(rp.map((r) => String(r.mmh_mrc_refno)));
+    return [...rp, ...gf.filter((r) => !rpRefnos.has(String(r.mmh_mrc_refno)))];
+  }
+
+  // ---------------------------------------------------------------------
+  // GoFrugal GRNs (frozen copy, before RetailPilot)
+  // ---------------------------------------------------------------------
+
+  _gfListGrnHeaders(filters = {}) {
     const fromDate =
       filters.from_date != null && String(filters.from_date).trim() !== ""
         ? String(filters.from_date).trim()
@@ -269,7 +479,77 @@ class StockReceivedRepository {
     });
   }
 
-  listGrnDetailByRefno(refno) {
+  /**
+   * GRN headers whose GRN No (MMH_MRC_REFNO) starts with `term`, across the
+   * WHOLE history - no date filter. An exact match sorts first, then newest.
+   *
+   * The match is a prefix LIKE so the optimizer can range-scan the
+   * MMH_MRC_REFNO index (utils/ensureGofrugalIndexes.js); a `%term%`
+   * contains-match could never use it. The header rows are narrowed and
+   * capped in the inner query BEFORE the detail join, so the line count is
+   * only computed for the GRNs actually returned.
+   *
+   * Same columns and row shape as listGrnHeaders, so the list screen renders
+   * a search result with its existing grid.
+   */
+  _gfSearchGrnHeaders(term, limit = 50) {
+    const key = term != null ? String(term).trim() : "";
+    if (!key) return Promise.resolve([]);
+    const cap = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const prefix = `${key.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+    return new Promise((resolve, reject) => {
+      if (!this.gofrugalDb) {
+        return reject(new Error("Gofrugal DB connection is not configured"));
+      }
+
+      this.gofrugalDb.query(
+        `SELECT
+            h.MMH_MRC_NO AS mmh_mrc_no,
+            h.MMH_MRC_REFNO AS mmh_mrc_refno,
+            DATE_FORMAT(h.MMH_MRC_DT, '%Y-%m-%d') AS mmh_mrc_dt,
+            h.MMH_DIST_CODE AS mmh_dist_code,
+            h.MMH_MRC_AMT AS mmh_mrc_amt,
+            MAX(dist.MDM_DIST_NAME) AS supplier_name,
+            COUNT(d.MMD_MRC_SL_NO) AS product_count
+         FROM (
+           SELECT
+               hh.MMH_MRC_NO,
+               hh.MMH_MRC_REFNO,
+               hh.MMH_MRC_DT,
+               hh.MMH_DIST_CODE,
+               hh.MMH_MRC_AMT,
+               (hh.MMH_MRC_REFNO = ?) AS is_exact
+           FROM \`${GOFRUGAL_HDR}\` hh
+           WHERE hh.MMH_MRC_REFNO LIKE ?
+           ORDER BY is_exact DESC, hh.MMH_MRC_DT DESC, hh.MMH_MRC_NO DESC
+           LIMIT ?
+         ) h
+         LEFT JOIN \`${GOFRUGAL_DTL}\` d ON d.MMD_MRC_NO = h.MMH_MRC_NO
+         LEFT JOIN \`${GOFRUGAL_DIST}\` dist
+           ON TRIM(CAST(dist.MDM_DIST_CODE AS CHAR)) = TRIM(CAST(h.MMH_DIST_CODE AS CHAR))
+         GROUP BY h.MMH_MRC_NO, h.MMH_MRC_REFNO, h.MMH_MRC_DT, h.MMH_DIST_CODE, h.MMH_MRC_AMT, h.is_exact
+         ORDER BY h.is_exact DESC, h.MMH_MRC_DT DESC, h.MMH_MRC_NO DESC`,
+        [key, prefix, cap],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.SEARCH_GRN_HEADERS",
+              description: err.toString(),
+              category: "",
+              ref: { term: key },
+            });
+            return reject(err);
+          }
+          resolve((rows || []).map(grnHeaderRow));
+        }
+      );
+    });
+  }
+
+  _gfListGrnDetailByRefno(refno) {
     const refnoKey =
       refno != null && String(refno).trim() !== "" ? String(refno).trim() : null;
     if (!refnoKey) {
@@ -334,7 +614,12 @@ class StockReceivedRepository {
                 d.MMD_PUR_TAX_AMT,
                 d.MMD_PUR_PRICE,
                 d.MMD_SALE_RATE,
-                d.MMD_PUR_AMOUNT
+                d.MMD_PUR_AMOUNT,
+                d.MMD_DISC_PER,
+                d.MMD_DISC_AMT,
+                d.MMD_PPUR_RATE,
+                d.MMD_PMRP,
+                d.MMD_PREV_PUR_PRICE
              FROM \`${GOFRUGAL_DTL}\` d
              WHERE d.MMD_MRC_NO = ?
              ORDER BY d.MMD_MRC_SL_NO ASC`,
@@ -353,7 +638,8 @@ class StockReceivedRepository {
               }
 
               try {
-                const rawItems = dtlRows || [];
+                // GoFrugal lines carry the old item code.
+                const rawItems = await rewriteLegacyCodes(this.db, dtlRows || [], "MMD_ITEM_CODE");
                 const productIds = rawItems
                   .map((row) => normalizeItemCode(row.MMD_ITEM_CODE ?? row.mmd_item_code))
                   .filter((id) => id != null);
@@ -375,6 +661,96 @@ class StockReceivedRepository {
               }
             }
           );
+        }
+      );
+    });
+  }
+
+  /**
+   * All GRN detail item rows (with header fields attached) for GRNs whose
+   * MRC date falls in [fromDate, toDate], in one query -- used by the Issue
+   * GRN page so it doesn't fire one /grn/detail request per GRN in the
+   * range.
+   */
+  _gfListGrnDetailItemsByDateRange(fromDate, toDate) {
+    return new Promise((resolve, reject) => {
+      if (!this.gofrugalDb) {
+        return reject(new Error("Gofrugal DB connection is not configured"));
+      }
+
+      const conditions = [];
+      const params = [];
+      if (fromDate) {
+        conditions.push("DATE(h.MMH_MRC_DT) >= DATE(?)");
+        params.push(fromDate);
+      }
+      if (toDate) {
+        conditions.push("DATE(h.MMH_MRC_DT) <= DATE(?)");
+        params.push(toDate);
+      }
+      const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+      this.gofrugalDb.query(
+        `SELECT
+            h.MMH_MRC_REFNO AS mmh_mrc_refno,
+            DATE_FORMAT(h.MMH_MRC_DT, '%Y-%m-%d') AS mmh_mrc_dt,
+            dist.MDM_DIST_NAME AS supplier_name,
+            d.MMD_MRC_SL_NO,
+            d.MMD_ITEM_CODE,
+            d.MMD_RECD_QTY,
+            d.MMD_FREE_QTY,
+            d.MMD_MAX_RATE,
+            d.MMD_PUR_RATE,
+            d.MMD_PUR_TAX_PER,
+            d.MMD_PUR_TAX_AMT,
+            d.MMD_PUR_PRICE,
+            d.MMD_SALE_RATE,
+            d.MMD_PUR_AMOUNT
+         FROM \`${GOFRUGAL_HDR}\` h
+         JOIN \`${GOFRUGAL_DTL}\` d ON d.MMD_MRC_NO = h.MMH_MRC_NO
+         LEFT JOIN \`${GOFRUGAL_DIST}\` dist
+           ON TRIM(CAST(dist.MDM_DIST_CODE AS CHAR)) = TRIM(CAST(h.MMH_DIST_CODE AS CHAR))
+         ${where}
+         ORDER BY h.MMH_MRC_DT DESC, h.MMH_MRC_NO DESC, d.MMD_MRC_SL_NO ASC`,
+        params,
+        async (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.GRN_ISSUES_RANGE",
+              description: err.toString(),
+              category: "",
+              ref: { from_date: fromDate, to_date: toDate },
+            });
+            return reject(err);
+          }
+
+          try {
+            // GoFrugal lines carry the old item code.
+            const rawItems = await rewriteLegacyCodes(this.db, rows || [], "MMD_ITEM_CODE");
+            const productIds = rawItems
+              .map((row) => normalizeItemCode(row.MMD_ITEM_CODE))
+              .filter((id) => id != null);
+            const productMap = await this._fetchProductsMap(productIds);
+            const items = rawItems.map((row) => ({
+              mmh_mrc_refno: row.mmh_mrc_refno,
+              mmh_mrc_dt: row.mmh_mrc_dt,
+              supplier_name: row.supplier_name,
+              ...grnDetailItemRow(row, productMap),
+            }));
+            resolve(items);
+          } catch (lookupErr) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.GRN_ISSUES_RANGE_ENRICH",
+              description: lookupErr.toString(),
+              category: "",
+              ref: { from_date: fromDate, to_date: toDate },
+            });
+            reject(lookupErr);
+          }
         }
       );
     });
@@ -414,6 +790,106 @@ class StockReceivedRepository {
           resolve(rows || []);
         }
       );
+    });
+  }
+
+  /**
+   * Latest MRP (MMD_MAX_RATE) and net cost (MMD_PUR_PRICE) for the given
+   * product ids, taken from each product's most recent GRN line by actual
+   * GRN date (MMH_MRC_DT) — not MMD_MRC_NO insertion order, since GRNs can
+   * be entered out of chronological order (e.g. backdated). MMD_MRC_NO is
+   * used only as a tiebreak.
+   *
+   * The "pick the newest line" step runs in SQL (see utils/grnLatestLine),
+   * so each chunk returns one row per product instead of that product's
+   * entire GRN history. On the Purchase Ref page that is ~14k rows total
+   * rather than the hundreds of thousands of history rows the old version
+   * sorted in Node — the bulk of the page's load time.
+   *
+   * Returns a Map keyed by product_id.
+   */
+  async listLatestGrnPricingByProduct(productIds) {
+    if (!this.gofrugalDb) {
+      throw new Error("Gofrugal DB connection is not configured");
+    }
+    const wanted = [...new Set((productIds || []).filter((id) => id != null))];
+    if (!wanted.length) return new Map();
+    // GoFrugal is keyed on the old item code: ask it by old code, answer by
+    // product id. Products with no old code (new in RetailPilot) have no
+    // GoFrugal history.
+    const legacyOf = await productIdsToLegacy(this.db, wanted);
+    const unique = [...new Set([...legacyOf.values()])];
+    if (!unique.length) return new Map();
+    const productIdOf = await legacyToProductIds(this.db, unique);
+
+    const chunks = chunkArray(unique, GRN_PRICING_CHUNK_SIZE);
+    const map = new Map();
+
+    try {
+      const chunkRows = await mapWithConcurrency(
+        chunks,
+        GOFRUGAL_QUERY_CONCURRENCY,
+        (ids) =>
+          this._queryGofrugal(
+            `SELECT d.MMD_ITEM_CODE AS item_code,
+                    MAX(${LATEST_GRN_LINE_EXPR}) AS latest_line
+             FROM \`${GOFRUGAL_DTL}\` d
+             LEFT JOIN \`${GOFRUGAL_HDR}\` h ON h.MMH_MRC_NO = d.MMD_MRC_NO
+             WHERE d.MMD_ITEM_CODE IN (${ids.map(() => "?").join(", ")})
+             GROUP BY d.MMD_ITEM_CODE`,
+            ids
+          )
+      );
+
+      // Two MMD_ITEM_CODE spellings can normalize to the same product id, so
+      // keep the highest encoded line per product rather than the first seen —
+      // the encoding sorts newest-last, same as the comparison MAX() did.
+      const bestLine = new Map();
+      chunkRows.forEach((rows) => {
+        (rows || []).forEach((row) => {
+          const legacyCode = normalizeItemCode(
+            row.item_code ?? row.MMD_ITEM_CODE
+          );
+          const productId = legacyCode == null ? null : productIdOf.get(legacyCode);
+          if (productId == null) return;
+          const encoded = row.latest_line ?? row.LATEST_LINE;
+          if (encoded == null) return;
+          const current = bestLine.get(productId);
+          if (current == null || String(encoded) > current) {
+            bestLine.set(productId, String(encoded));
+          }
+        });
+      });
+
+      bestLine.forEach((encoded, productId) => {
+        const line = parseLatestGrnLine(encoded);
+        if (!line) return;
+        map.set(productId, {
+          mrp: parseOptionalNumber(line.mrp),
+          net_cost: parseOptionalNumber(line.net_cost),
+        });
+      });
+    } catch (err) {
+      logger.Log({
+        level: logger.LEVEL.ERROR,
+        component: "REPOSITORY.STOCK_RECEIVED",
+        code: "REPOSITORY.STOCK_RECEIVED.LATEST_GRN_PRICING",
+        description: err.toString(),
+        category: "",
+        ref: {},
+      });
+      throw err;
+    }
+
+    return map;
+  }
+
+  _queryGofrugal(sql, params) {
+    return new Promise((resolve, reject) => {
+      this.gofrugalDb.query(sql, params, (err, rows) => {
+        if (err) reject(err);
+        else resolve(rows || []);
+      });
     });
   }
 
@@ -576,6 +1052,9 @@ class StockReceivedRepository {
         const sql = `SELECT pt.product_id,
             pt.de_name,
             pt.de_display_name,
+            pt.de_bill_count_level,
+            pt.purchase_uom,
+            pt.store_uom,
             (
               SELECT pi.image_url
               FROM product_images pi
@@ -876,8 +1355,252 @@ class StockReceivedRepository {
       });
     });
   }
+
+  /**
+   * The verification rows for a set of GRN reference numbers, verifier name
+   * included.
+   *
+   * One query for the whole page: the GRN list renders a Status / Verified By
+   * / Verified At column per row, and a lookup per row would be a round trip
+   * per GRN.
+   *
+   * `verified_at` comes back as UNIX_TIMESTAMP and is turned into an ISO-8601
+   * UTC instant here. A DATE_FORMAT of the column would be a wall-clock
+   * string with NO ZONE on it, read in whatever session time zone the pool
+   * happens to have - drivers/mysql.js sets none - so the same row could mean
+   * two different instants on two servers. UNIX_TIMESTAMP is the one reading
+   * that does not depend on that: a TIMESTAMP column is stored as a UTC
+   * epoch, and this returns that epoch whatever the session zone is.
+   */
+  listGrnVerificationsByRefnos(refnos) {
+    const keys = [
+      ...new Set(
+        (refnos || [])
+          .filter((refno) => refno != null && String(refno).trim() !== "")
+          .map((refno) => String(refno).trim())
+      ),
+    ];
+
+    return new Promise((resolve, reject) => {
+      if (!keys.length) return resolve([]);
+
+      this.db.query(
+        `SELECT
+            v.mmh_mrc_refno,
+            v.verified_by,
+            emp.employee_name AS verified_by_name,
+            UNIX_TIMESTAMP(v.verified_at) AS verified_at_epoch
+         FROM \`${GRN_VERIFICATIONS}\` v
+         LEFT JOIN \`new_employee\` emp ON emp.employee_id = v.verified_by
+         WHERE v.mmh_mrc_refno IN (?)`,
+        [keys],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.LIST_GRN_VERIFICATIONS",
+              description: err.toString(),
+              category: "",
+              ref: { count: keys.length },
+            });
+            return reject(err);
+          }
+          resolve((rows || []).map(grnVerificationRow));
+        }
+      );
+    });
+  }
+
+  /** The verification row for one GRN, or null while it is still pending. */
+  async getGrnVerificationByRefno(refno) {
+    const rows = await this.listGrnVerificationsByRefnos([refno]);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Records that `verifiedBy` checked this GRN, and answers whether THIS call
+   * is the one that recorded it.
+   *
+   * A PLAIN INSERT, and the unique key on mmh_mrc_refno is the concurrency
+   * guard: the second approval - a double click, two people at once, a
+   * replayed request - loses the race and comes back ER_DUP_ENTRY, which is
+   * reported as `created: false` so the caller can return the ORIGINAL
+   * verifier and time. Every other database error is rejected and travels up
+   * as an error.
+   *
+   * NOT `INSERT IGNORE`: that downgrades a whole class of failures - a bad
+   * column, truncated data, a NOT NULL violation - into warnings and an
+   * affectedRows of 0, which this method would then have reported as a
+   * successful duplicate approval. An audit record must never be faked by an
+   * error nobody saw. ON DUPLICATE KEY UPDATE is equally wrong here for the
+   * opposite reason: it would rewrite who signed the GRN off.
+   *
+   * `verifiedBy` is required - the column is NOT NULL, and a verification
+   * naming nobody is not an audit record. The time is the database's
+   * CURRENT_TIMESTAMP default; no caller supplies it.
+   */
+  insertGrnVerification(refno, verifiedBy) {
+    const refnoKey =
+      refno != null && String(refno).trim() !== "" ? String(refno).trim() : null;
+
+    return new Promise((resolve, reject) => {
+      if (!refnoKey) {
+        return reject(new Error("refno is required to verify a GRN"));
+      }
+      if (verifiedBy == null || verifiedBy === "") {
+        return reject(new Error("verified_by is required to verify a GRN"));
+      }
+
+      this.db.query(
+        `INSERT INTO \`${GRN_VERIFICATIONS}\` (mmh_mrc_refno, verified_by)
+         VALUES (?, ?)`,
+        [refnoKey, verifiedBy],
+        (err, result) => {
+          if (err) {
+            if (isDuplicateKeyError(err)) {
+              // Someone got there first. Not an error: the caller reads the
+              // row that won and reports it as already verified.
+              return resolve({ created: false });
+            }
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.VERIFY_GRN",
+              description: err.toString(),
+              category: "",
+              ref: { refno: refnoKey },
+            });
+            return reject(err);
+          }
+          resolve({ created: (result?.affectedRows ?? 0) > 0 });
+        }
+      );
+    });
+  }
+
+  listIgnoredGrnIssueKeys() {
+    return new Promise((resolve, reject) => {
+      this.db.query(
+        `SELECT mmh_mrc_refno, mmd_mrc_sl_no FROM grn_issue_ignores`,
+        [],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.LIST_IGNORED_GRN_ISSUES",
+              description: err.toString(),
+              category: "",
+              ref: {},
+            });
+            return reject(err);
+          }
+          resolve(rows || []);
+        }
+      );
+    });
+  }
+
+  listIgnoredGrnIssueKeysByRefno(refno) {
+    return new Promise((resolve, reject) => {
+      this.db.query(
+        `SELECT mmh_mrc_refno, mmd_mrc_sl_no FROM grn_issue_ignores WHERE mmh_mrc_refno = ?`,
+        [String(refno)],
+        (err, rows) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.LIST_IGNORED_GRN_ISSUES_BY_REFNO",
+              description: err.toString(),
+              category: "",
+              ref: { refno },
+            });
+            return reject(err);
+          }
+          resolve(rows || []);
+        }
+      );
+    });
+  }
+
+  ignoreGrnIssueItems(items, ignoredBy) {
+    return new Promise((resolve, reject) => {
+      if (!Array.isArray(items) || items.length === 0) {
+        return resolve({ ignored: 0 });
+      }
+
+      const values = items.map((item) => [
+        String(item.refno),
+        String(item.sl_no),
+        item.product_id != null ? item.product_id : null,
+        ignoredBy != null ? ignoredBy : null,
+      ]);
+
+      this.db.query(
+        `INSERT INTO grn_issue_ignores
+            (mmh_mrc_refno, mmd_mrc_sl_no, product_id, ignored_by)
+         VALUES ?
+         ON DUPLICATE KEY UPDATE
+            product_id = VALUES(product_id),
+            ignored_by = VALUES(ignored_by)`,
+        [values],
+        (err, result) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.IGNORE_GRN_ISSUES",
+              description: err.toString(),
+              category: "",
+              ref: { items },
+            });
+            return reject(err);
+          }
+          resolve({ ignored: items.length });
+        }
+      );
+    });
+  }
+
+  // Refno and sl_no are stored as strings, so the delete coerces them the
+  // same way the insert above does -- a numeric refno would otherwise never
+  // match its own row.
+  unignoreGrnIssueItems(items) {
+    return new Promise((resolve, reject) => {
+      if (!Array.isArray(items) || items.length === 0) {
+        return resolve({ unignored: 0 });
+      }
+
+      const pairs = items.map((item) => [
+        String(item.refno),
+        String(item.sl_no),
+      ]);
+
+      this.db.query(
+        `DELETE FROM grn_issue_ignores
+         WHERE (mmh_mrc_refno, mmd_mrc_sl_no) IN (?)`,
+        [pairs],
+        (err, result) => {
+          if (err) {
+            logger.Log({
+              level: logger.LEVEL.ERROR,
+              component: "REPOSITORY.STOCK_RECEIVED",
+              code: "REPOSITORY.STOCK_RECEIVED.UNIGNORE_GRN_ISSUES",
+              description: err.toString(),
+              category: "",
+              ref: { items },
+            });
+            return reject(err);
+          }
+          resolve({ unignored: result?.affectedRows ?? 0 });
+        }
+      );
+    });
+  }
 }
 
-module.exports = (mainDb, gofrugalDb) => {
-  return new StockReceivedRepository(mainDb, gofrugalDb);
+module.exports = (mainDb, gofrugalDb, retailPilot) => {
+  return new StockReceivedRepository(mainDb, gofrugalDb, retailPilot);
 };

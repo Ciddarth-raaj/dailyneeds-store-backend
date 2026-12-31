@@ -9,6 +9,9 @@ const logger = require("../utils/logger");
 const ID = "AKIAQODDYNWIRI3NI54P";
 const SECRET = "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";
 const BUCKET_NAME = "dailyneeds-assets-dev";
+// The bucket's region. It only accepts Signature Version 4, which a signed
+// link must use - see `getSignedReadUrl`.
+const BUCKET_REGION = "ap-south-1";
 
 const FILE_PERMISSION = "public-read";
 
@@ -46,6 +49,53 @@ const uploadFile = (filePath, fileName, contentType, fileData) => {
     });
   });
 };
+
+/**
+ * A PRIVATE object: no public-read ACL, so the only way to open it is a
+ * signed link from `getSignedReadUrl`. Used for identity documents (the
+ * Aadhaar copy), which must never sit behind a guessable public URL.
+ */
+const uploadPrivateFile = (filePath, key, contentType) =>
+  s3
+    .upload({
+      Bucket: BUCKET_NAME,
+      Key: key,
+      Body: fs.readFileSync(filePath),
+      ContentType: contentType,
+      ACL: "private",
+    })
+    .promise()
+    .then(() => key);
+
+/**
+ * Signs links to private objects. Its own client, because the bucket
+ * (ap-south-1) refuses anything but Signature Version 4 - "The authorization
+ * mechanism you have provided is not supported. Please use AWS4-HMAC-SHA256"
+ * - and the shared client above, which has no region or signature version
+ * set, signs links the old way. Uploads are left exactly as they were.
+ */
+const signer = new AWS.S3({
+  accessKeyId: ID,
+  secretAccessKey: SECRET,
+  region: BUCKET_REGION,
+  signatureVersion: "v4",
+});
+
+/** A private object's bytes (Aadhaar copies uploaded before they moved into the database). */
+const getObjectBuffer = (key) =>
+  s3
+    .getObject({ Bucket: BUCKET_NAME, Key: key })
+    .promise()
+    .then((r) => r.Body);
+
+/** A link to a private object that stops working after `expiresSeconds`. */
+const getSignedReadUrl = (key, expiresSeconds = 300) =>
+  signer.getSignedUrlPromise("getObject", {
+    Bucket: BUCKET_NAME,
+    Key: key,
+    Expires: expiresSeconds,
+    ResponseContentDisposition: "inline",
+  });
 
 const deleteFileByKey = (key) => {
   return new Promise((resolve, reject) => {
@@ -388,6 +438,9 @@ const createFolderZipInTmp = async (folderName, options = {}) => {
 
 module.exports = {
   uploadFile: uploadFile,
+  uploadPrivateFile: uploadPrivateFile,
+  getSignedReadUrl: getSignedReadUrl,
+  getObjectBuffer: getObjectBuffer,
   deleteFileByKey: deleteFileByKey,
   deleteFileByUrl: deleteFileByUrl,
   createFolderZipInTmp: createFolderZipInTmp,

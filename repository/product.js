@@ -119,42 +119,6 @@ class ProductRepository {
     });
   }
 
-  /**
-   * Get existing product rows for the given product_ids (columns that are synced in create/upsert).
-   * Used by synker to detect changes. Returns map of product_id (string) -> row.
-   */
-  getProductRowForSync(productIds) {
-    if (!productIds || productIds.length === 0) return Promise.resolve({});
-    return new Promise((resolve, reject) => {
-      const ids = [...new Set(productIds.map((id) => (id != null ? Number(id) : null)).filter((id) => id != null))];
-      if (ids.length === 0) return resolve({});
-      const placeholders = ids.map(() => "?").join(",");
-      this.db.query(
-        `SELECT product_id, variant, variant_of, gf_item_name, gf_description, gf_detailed_description, gf_weight_grams, gf_applies_online, gf_item_product_type, gf_manufacturer, gf_food_type, gf_tax_id, gf_status, de_distributor, brand_id, category_id, subcategory_id, measure, measure_in, packaging_type, cleaning, sticker, grinding, cover_type, cover_sizes, return_prod, de_display_name, department_id, de_name, de_packaging_type, de_preparation_type, de_combo_name, purchase_uom, store_uom, repln_mode, de_is_online_allowed, buyer_name, distributor_id, de_manufacturer_name, de_bill_count_level
-         FROM product_table WHERE product_id IN (${placeholders})`,
-        ids,
-        (err, rows) => {
-          if (err) {
-            logger.Log({
-              level: logger.LEVEL.ERROR,
-              component: "REPOSITORY.PRODUCT",
-              code: "REPOSITORY.PRODUCT.GET_ROW_FOR_SYNC",
-              description: err.toString(),
-              category: "",
-              ref: {}
-            });
-            return reject(err);
-          }
-          const map = {};
-          (rows || []).forEach((r) => {
-            map[String(r.product_id)] = { ...r };
-          });
-          resolve(map);
-        }
-      );
-    });
-  }
-
   getAllProductData() {
     return new Promise((resolve, reject) => {
       this.db.query(
@@ -215,7 +179,7 @@ class ProductRepository {
   getById(limit, offset, product_id) {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `SELECT product_table.product_id, categories.category_name, subcategories.subcategory_name, department.department_name, brands.brand_name FROM product_table, categories, subcategories, department, brands
+        `SELECT product_table.product_id, categories.category_name, subcategories.subcategory_name, department.department_name, brands.brand_name FROM product_table, categories, subcategories, product_department department, brands
       WHERE categories.category_id = product_table.category_id
       AND subcategories.subcategory_id = product_table.subcategory_id
       AND department.department_id = product_table.department_id
@@ -242,7 +206,11 @@ class ProductRepository {
     });
   }
 
-  get(limit, offset, fetchAll = false) {
+  /**
+   * @param includeLegacy also list old products RetailPilot does not have
+   *   (no retailpilot_article_id); left out by default, as nothing sells them.
+   */
+  get(limit, offset, fetchAll = false, includeLegacy = false) {
     return new Promise((resolve, reject) => {
       this.db.query(
         `SELECT
@@ -281,6 +249,7 @@ class ProductRepository {
         LEFT JOIN product_distributor_master pdm ON pdm.cid = p.distributor_id
         LEFT JOIN categories cat ON p.category_id = cat.category_id
         LEFT JOIN subcategories sub ON p.subcategory_id = sub.category_id
+        ${includeLegacy ? "" : "WHERE p.retailpilot_article_id IS NOT NULL"}
         ORDER BY p.product_id DESC
         LIMIT ${offset}, ${limit}`,
         [],
@@ -321,7 +290,7 @@ class ProductRepository {
       FROM product_table
       LEFT JOIN categories ON product_table.category_id = categories.category_id
       LEFT JOIN subcategories ON subcategories.subcategory_id = product_table.subcategory_id
-      LEFT JOIN department ON department.department_id = product_table.department_id
+      LEFT JOIN product_department department ON department.department_id = product_table.department_id
       LEFT JOIN brands ON brands.brand_id = product_table.brand_id
       LEFT JOIN product_distributor_master pdm ON pdm.cid = product_table.distributor_id
       WHERE product_table.product_id = ?`,
@@ -397,10 +366,11 @@ class ProductRepository {
       );
     });
   }
-  getProductCount() {
+  getProductCount(includeLegacy = false) {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `SELECT count(product_id) AS product_count FROM product_table`,
+        `SELECT count(product_id) AS product_count FROM product_table
+         ${includeLegacy ? "" : "WHERE retailpilot_article_id IS NOT NULL"}`,
         [],
         (err, docs) => {
           if (err) {

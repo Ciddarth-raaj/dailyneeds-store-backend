@@ -12,8 +12,10 @@ class AccountsRepository {
           date, no_of_bills, total_sales, cash_handover_1, cash_handover_2, cash_handover_5, 
           cash_handover_10, cash_handover_20, cash_handover_50, cash_handover_100, 
           cash_handover_200, cash_handover_500, card_sales, loyalty, sales_return, 
+          wallet_receipt, wallet_payment,
+          card_amount, edc_amount, upi_amount,
           cashier_id, user_id, store_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), ?, ?, ?)`,
         [
           account.date,
           account.no_of_bills,
@@ -30,6 +32,11 @@ class AccountsRepository {
           account.card_sales,
           account.loyalty,
           account.sales_return,
+          account.wallet_receipt ?? null,
+          account.wallet_payment ?? null,
+          account.card_amount ?? null,
+          account.edc_amount ?? null,
+          account.upi_amount ?? null,
           account.cashier_id,
           account.user_id,
           account.store_id,
@@ -178,6 +185,11 @@ class AccountsRepository {
           cash_handover_5 = ?, cash_handover_10 = ?, cash_handover_20 = ?, 
           cash_handover_50 = ?, cash_handover_100 = ?, cash_handover_200 = ?, 
           cash_handover_500 = ?, card_sales = ?, loyalty = ?, sales_return = ?, 
+          wallet_receipt = COALESCE(?, wallet_receipt),
+          wallet_payment = COALESCE(?, wallet_payment),
+          card_amount = COALESCE(?, card_amount),
+          edc_amount = COALESCE(?, edc_amount),
+          upi_amount = COALESCE(?, upi_amount),
           cashier_id = ?, user_id = ?
         WHERE accounts_id = ?`,
         [
@@ -196,6 +208,13 @@ class AccountsRepository {
           account.card_sales,
           account.loyalty,
           account.sales_return,
+          // null (omitted) keeps the stored wallet amount.
+          account.wallet_receipt ?? null,
+          account.wallet_payment ?? null,
+          // null (omitted) keeps the stored tender split.
+          account.card_amount ?? null,
+          account.edc_amount ?? null,
+          account.upi_amount ?? null,
           account.cashier_id,
           account.user_id,
           account.accounts_id,
@@ -282,6 +301,7 @@ class AccountsRepository {
                'payment_type', s2.payment_type,
                'person_id', s2.person_id,
                'person_name', pl.name,
+               'employee_name', IF(s2.person_type = 5, pe.employee_name, NULL),
                'description', s2.description,
                'amount', s2.amount,
                'receipt_path', s2.receipt_path,
@@ -290,6 +310,7 @@ class AccountsRepository {
            )
            FROM accounts_sales s2 
            LEFT JOIN people_list pl ON pl.person_id = s2.person_id
+           LEFT JOIN new_employee pe ON pe.employee_id = s2.person_id
            WHERE s2.accounts_id = a.accounts_id
          ) as sales
          FROM accounts a
@@ -339,6 +360,7 @@ class AccountsRepository {
                'payment_type', s2.payment_type,
                'person_id', s2.person_id,
                'person_name', pl.name,
+               'employee_name', IF(s2.person_type = 5, pe.employee_name, NULL),
                'description', s2.description,
                'amount', s2.amount,
                'receipt_path', s2.receipt_path,
@@ -347,6 +369,7 @@ class AccountsRepository {
            )
            FROM accounts_sales s2 
            LEFT JOIN people_list pl ON pl.person_id = s2.person_id
+           LEFT JOIN new_employee pe ON pe.employee_id = s2.person_id
            WHERE s2.accounts_id = a.accounts_id
          ) as sales,
          EXISTS(
@@ -721,9 +744,11 @@ class AccountsRepository {
           : "";
 
       this.db.query(
-        `SELECT s.*, pl.name as person_name
+        `SELECT s.*, pl.name as person_name,
+         IF(s.person_type = 5, pe.employee_name, NULL) as employee_name
          FROM accounts_warehouse_sales s
          LEFT JOIN people_list pl ON pl.person_id = s.person_id
+         LEFT JOIN new_employee pe ON pe.employee_id = s.person_id
          ${whereClause}
          ORDER BY s.date DESC, s.sales_id DESC`,
         filterValues,
@@ -749,9 +774,11 @@ class AccountsRepository {
   getWarehouseSaleById(saleId) {
     return new Promise((resolve, reject) => {
       this.db.query(
-        `SELECT s.*, pl.name as person_name
+        `SELECT s.*, pl.name as person_name,
+         IF(s.person_type = 5, pe.employee_name, NULL) as employee_name
          FROM accounts_warehouse_sales s
          LEFT JOIN people_list pl ON pl.person_id = s.person_id
+         LEFT JOIN new_employee pe ON pe.employee_id = s.person_id
          WHERE s.sales_id = ?`,
         [saleId],
         (err, docs) => {
@@ -1150,8 +1177,13 @@ class AccountsRepository {
               'no_of_bills', IFNULL(a.no_of_bills, 0),
               'total_sales', IFNULL(a.total_sales, 0),
               'card_sales', IFNULL(a.card_sales, 0),
+              'card_amount', IFNULL(a.card_amount, 0),
+              'edc_amount', IFNULL(a.edc_amount, 0),
+              'upi_amount', IFNULL(a.upi_amount, 0),
               'loyalty', IFNULL(a.loyalty, 0),
               'sales_return', IFNULL(a.sales_return, 0),
+              'wallet_receipt', IFNULL(a.wallet_receipt, 0),
+              'wallet_payment', IFNULL(a.wallet_payment, 0),
               'cashier_name', IFNULL(ne.employee_name, ''),
               'sales', IFNULL(
                 (

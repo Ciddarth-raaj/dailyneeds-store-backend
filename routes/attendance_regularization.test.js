@@ -1,0 +1,363 @@
+/**
+ * Attendance v2 - the regularization router's self-only raise.
+ *
+ *   node --test routes/attendance_regularization.test.js
+ *
+ * The self route is proved through the REAL usecase (usecase/
+ * attendance_regularization.js) over a fake repository, so the duplicate
+ * pending request and the forced actor are the real behaviour, not a stub.
+ */
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+
+const buildRoutes = require("./attendance_regularization");
+const buildUsecase = require("../usecase/attendance_regularization");
+const P = require("../constants/hr_permissions");
+
+const tagging = {
+  require: (...keys) => {
+    const mw = (req, res, next) => next();
+    mw.__guard = { mode: "any", keys };
+    return mw;
+  },
+  requireAll: (...keys) => {
+    const mw = (req, res, next) => next();
+    mw.__guard = { mode: "all", keys };
+    return mw;
+  },
+};
+
+/** EVERY guard on a route, in order - a route may carry more than one. */
+function allGuardsOf(routes, method, path) {
+  for (const layer of routes.getRouter().stack) {
+    if (!layer.route) continue;
+    if (Object.keys(layer.route.methods)[0].toUpperCase() !== method) continue;
+    if (layer.route.path !== path) continue;
+    return layer.route.stack.map((s) => s.handle.__guard).filter(Boolean);
+  }
+  return [];
+}
+
+function guardsOf(routes) {
+  const guards = [];
+  for (const layer of routes.getRouter().stack) {
+    if (!layer.route) continue;
+    const method = Object.keys(layer.route.methods)[0].toUpperCase();
+    const guard = layer.route.stack.map((s) => s.handle.__guard).find(Boolean) || null;
+    guards.push({ method, path: layer.route.path, guard });
+  }
+  return guards;
+}
+
+const guards = guardsOf(buildRoutes({}, tagging, null));
+const find = (method, path) => guards.find((g) => g.method === method && g.path === path);
+
+describe("the endpoints and their guards", () => {
+  it("adds the self-only raise beside the existing four, and the one-day shift request beside them", () => {
+    assert.deepEqual(
+      guards.map((g) => `${g.method} ${g.path}`).sort(),
+      [
+        "GET /attendance/approvals",
+        // BULK: the ids a "select all matching" would action, and the thin
+        // loop over the single-record actions (routes/attendance_approval_bulk.test.js).
+        "GET /attendance/approvals/bulk-targets",
+        "GET /attendance/approvals/count",
+        "GET /attendance/me/shift-change/options",
+        "GET /attendance/regularization/:request_id",
+        "GET /attendance/regularization/pending",
+        // ADMIN REVOKE: its own endpoint, administrators only - checked in the
+        // handler on user_type, not by a grantable key (see
+        // usecase/attendance_approval_revoke.test.js for the refusals).
+        "POST /attendance/approvals/:request_id/revoke",
+        "POST /attendance/approvals/bulk",
+        "POST /attendance/me/ot-request",
+        // PERMISSION: for yourself (self + key), or for an employee in your
+        // outlet scope (for-others key + scope check in the handler).
+        "POST /attendance/me/permission-request",
+        "POST /attendance/me/regularization",
+        "POST /attendance/me/shift-change",
+        "POST /attendance/permission-request",
+        "POST /attendance/regularization",
+        "POST /attendance/regularization/:request_id/decision",
+      ]
+    );
+  });
+
+  it("the approval screens' list and count are behind view_attendance_approvals", () => {
+    assert.deepEqual(find("GET", "/attendance/approvals").guard, { mode: "any", keys: [P.VIEW_ATTENDANCE_APPROVALS] });
+    assert.deepEqual(find("GET", "/attendance/approvals/count").guard, { mode: "any", keys: [P.VIEW_ATTENDANCE_APPROVALS] });
+  });
+
+  it("the one-day shift request carries BOTH guards: self, so it can only ever be your own attendance, and the key, which reaches the endpoint", () => {
+    const routes = buildRoutes({}, tagging, null);
+    assert.deepEqual(allGuardsOf(routes, "POST", "/attendance/me/shift-change"), [
+      { mode: "self", keys: [] },
+      { mode: "any", keys: [P.RAISE_SHIFT_CHANGE_REQUEST] },
+    ]);
+    assert.deepEqual(allGuardsOf(routes, "GET", "/attendance/me/shift-change/options"), [
+      { mode: "self", keys: [] },
+      { mode: "any", keys: [P.RAISE_SHIFT_CHANGE_REQUEST] },
+    ]);
+  });
+
+  it("the self raises need an employee identity and no permission key; the HR raise is unchanged", () => {
+    assert.deepEqual(find("POST", "/attendance/me/regularization").guard, { mode: "self", keys: [] });
+    assert.deepEqual(find("POST", "/attendance/me/ot-request").guard, { mode: "self", keys: [] });
+    assert.deepEqual(find("POST", "/attendance/regularization").guard, {
+      mode: "any",
+      keys: [P.RAISE_ATTENDANCE_REGULARIZATION],
+    });
+  });
+});
+
+/* ------------------------------------------------------ handler tests */
+
+async function invoke(routes, method, path, req) {
+  const layer = routes
+    .getRouter()
+    .stack.find((l) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()]);
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  for (const handle of layer.route.stack.map((s) => s.handle)) {
+    // eslint-disable-next-line no-await-in-loop
+    const proceeded = await new Promise((resolve) => {
+      const maybe = handle(req, res, () => resolve(true));
+      Promise.resolve(maybe).then(() => resolve(false));
+    });
+    if (!proceeded) break;
+  }
+  return res;
+}
+
+const EMPLOYEE_A = 101;
+const EMPLOYEE_B = 202;
+
+/** A missing-punch day for A: one punch. The proposed punch completes it. */
+const oddDay = (employee_id) => ({
+  employee_id,
+  attendance_date: "2026-09-14",
+  shift_snapshot: { work_shift_id: 7, snapshot_hash: "abc" },
+  punch_count: 1,
+  candidate_ot_minutes: 0,
+  worked_minutes: 0,
+  is_final: false,
+});
+
+/** A complete FINAL day for A, with 45 minutes of overtime the engine found. */
+const otDay = (employee_id) => ({
+  employee_id,
+  attendance_date: "2026-09-14",
+  shift_snapshot: { work_shift_id: 7, snapshot_hash: "abc" },
+  punch_count: 2,
+  candidate_ot_minutes: 45,
+  worked_minutes: 705,
+  status: "FINAL",
+  is_final: true,
+});
+
+function wire(state = {}) {
+  const calls = { created: [], ranges: [] };
+  const repo = {
+    getApprovalIdentity: async (id) => ({
+      employee_id: id,
+      employee_name: `Employee ${id}`,
+      outlet_id: 3,
+      designation_id: 11,
+      designation_name: "SALES ASSOCIATE",
+      approver_role: null,
+      requester_class: null,
+    }),
+    findOpenRequest: async () => state.openRequest || null,
+    findRequestsForDates: async () => state.requestsForDate || [],
+    createRequest: async ({ request, chain, punch }) => {
+      calls.created.push({ request, chain, punch });
+      return { attendance_approval_request_id: 501, total_stages: chain.length };
+    },
+  };
+  const calculation = {
+    calculateRange: async (args) => {
+      calls.ranges.push(args);
+      // `otDay` is a COMPLETE day with overtime on it - what the OT route
+      // needs, and deliberately the engine's own figure rather than
+      // anything the caller could have influenced.
+      return [state.otDay ? otDay(args.employee_id) : oddDay(args.employee_id)];
+    },
+    attendanceDateForPunchTime: async () => "2026-09-14",
+    calculateProposedDay: async ({ employee_id }) => ({
+      ...oddDay(employee_id),
+      punch_count: 2,
+      status: "FINAL",
+      worked_minutes: 660,
+      candidate_ot_minutes: 0,
+    }),
+  };
+  const usecase = buildUsecase(repo, calculation);
+  return { routes: buildRoutes(usecase, tagging, null), calls };
+}
+
+const selfReq = (body, decoded = { id: 1, employee_id: EMPLOYEE_A, designation_id: 5, user_type: 1 }) => ({
+  decoded,
+  query: {},
+  body,
+});
+
+const goodBody = {
+  attendance_date: "2026-09-14",
+  punch_time: "2026-09-14 22:05:00",
+  reason: "Forgot to punch out at closing",
+};
+
+describe("POST /attendance/me/regularization", () => {
+  it("raises the request FOR the caller, BY the caller, whatever else is sent", async () => {
+    const { routes, calls } = wire();
+    const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq(goodBody));
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body.attendance_approval_request_id, 501);
+    assert.equal(calls.created.length, 1);
+    assert.equal(calls.created[0].request.requested_for_employee_id, EMPLOYEE_A);
+    assert.equal(calls.created[0].request.requested_by_employee_id, EMPLOYEE_A);
+    assert.equal(calls.created[0].punch.punch_time, "2026-09-14 22:05:00");
+    // The day it recalculated was the caller's, not anybody else's.
+    calls.ranges.forEach((r) => assert.equal(r.employee_id, EMPLOYEE_A));
+  });
+
+  it("cannot be pointed at Employee B: requested_for_employee_id is refused outright", async () => {
+    const { routes, calls } = wire();
+    const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq({
+      ...goodBody,
+      requested_for_employee_id: EMPLOYEE_B,
+    }));
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.msg, /"requested_for_employee_id" is not allowed/);
+    assert.equal(calls.created.length, 0);
+  });
+
+  it("has no field for an existing punch id, so a Biomax punch can never be named", async () => {
+    const { routes, calls } = wire();
+    const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq({
+      ...goodBody,
+      punch_id: 77,
+    }));
+    assert.equal(res.statusCode, 400);
+    assert.equal(calls.created.length, 0);
+  });
+
+  it("requires a reason (backend validation, not the screen)", async () => {
+    const { routes, calls } = wire();
+    for (const reason of [undefined, "", "abc"]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq({ ...goodBody, reason }));
+      assert.equal(res.statusCode, 400, `reason=${JSON.stringify(reason)}`);
+    }
+    assert.equal(calls.created.length, 0);
+  });
+
+  it("requires the missing punch time", async () => {
+    const { routes, calls } = wire();
+    const { punch_time, ...withoutTime } = goodBody;
+    const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq(withoutTime));
+    assert.equal(res.statusCode, 400);
+    assert.equal(calls.created.length, 0);
+  });
+
+  it("refuses a duplicate while a request for the date is still pending, and says which one", async () => {
+    const { routes, calls } = wire({
+      openRequest: { attendance_approval_request_id: 480, status: "PENDING" },
+    });
+    const res = await invoke(routes, "POST", "/attendance/me/regularization", selfReq(goodBody));
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.msg, /already an open request for 2026-09-14 \(#480\)/);
+    assert.equal(calls.created.length, 0);
+  });
+
+  it("a system account cannot raise one; an unauthenticated call cannot either", async () => {
+    const { routes, calls } = wire();
+    const sys = await invoke(routes, "POST", "/attendance/me/regularization", selfReq(goodBody, {
+      id: 1, employee_id: null, designation_id: null, user_type: 1, is_system_account: true,
+    }));
+    assert.equal(sys.statusCode, 403);
+    const anon = await invoke(routes, "POST", "/attendance/me/regularization", { query: {}, body: goodBody });
+    assert.equal(anon.statusCode, 401);
+    assert.equal(calls.created.length, 0);
+  });
+});
+
+/**
+ * THE OT REQUEST, from the router down.
+ *
+ * The employee is the token's and the minutes are the engine's - neither is
+ * a field on this endpoint, and both are proved here rather than trusted to
+ * the screen that happens to omit them today.
+ */
+describe("POST /attendance/me/ot-request - RETIRED (OT is raised automatically)", () => {
+  const otBody = { attendance_date: "2026-09-14", reason: "Stock count ran late" };
+
+  it("answers 410 OT_REQUEST_NOT_REQUIRED and creates nothing, for any body", async () => {
+    for (const body of [
+      otBody,
+      { ...otBody, requested_for_employee_id: EMPLOYEE_B },
+      { ...otBody, candidate_ot_minutes: 600 },
+      {},
+    ]) {
+      const { routes, calls } = wire({ otDay: true });
+      // eslint-disable-next-line no-await-in-loop
+      const res = await invoke(routes, "POST", "/attendance/me/ot-request", selfReq(body));
+      assert.equal(res.statusCode, 410, JSON.stringify(body));
+      assert.equal(res.body.error, "OT_REQUEST_NOT_REQUIRED");
+      assert.match(res.body.msg, /automatically/);
+      assert.equal(calls.created.length, 0, "no OT record is created by an employee");
+      assert.equal(calls.ranges.length, 0, "nothing is even calculated");
+    }
+  });
+});
+
+
+/*
+ * THE DnDS DECISION CARRIES THE OT MINUTES THE APPROVER WAS SHOWN, as a
+ * Telegram card does: `decide` refuses a figure a recalculation has moved
+ * since (409 ot_minutes_changed). Optional, and validated - never paid.
+ */
+describe("POST /attendance/regularization/:request_id/decision - the minutes the approver saw", () => {
+  const stub = () => {
+    const seen = [];
+    const usecase = {
+      getRequest: async () => ({ attendance_approval_request_id: 9, request_type: "OT" }),
+      decide: async (args) => {
+        seen.push(args);
+        return { code: 200, status: "APPROVED" };
+      },
+    };
+    return { routes: buildRoutes(usecase, tagging, null), seen };
+  };
+  const decide = (routes, body) =>
+    invoke(routes, "POST", "/attendance/regularization/:request_id/decision", {
+      decoded: { id: 1, employee_id: 33, user_type: 1 },
+      params: { request_id: "9" },
+      query: {},
+      body,
+    });
+
+  it("passes expected_ot_minutes through to decide", async () => {
+    const { routes, seen } = stub();
+    const res = await decide(routes, { decision: "APPROVED", expected_ot_minutes: 120 });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(seen[0].expected_ot_minutes, 120);
+    assert.equal(seen[0].source, "WEB");
+  });
+
+  it("is optional (null when absent) and refused when it is not a whole number of minutes", async () => {
+    const { routes, seen } = stub();
+    await decide(routes, { decision: "REJECTED", remarks: "not worked" });
+    assert.equal(seen[0].expected_ot_minutes, null);
+    for (const bad of [-5, 1.5, "lots", 5000]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await decide(routes, { decision: "APPROVED", expected_ot_minutes: bad });
+      assert.notEqual(res.statusCode, 200, String(bad));
+    }
+    assert.equal(seen.length, 1, "a malformed figure never reaches decide");
+  });
+});

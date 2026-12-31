@@ -1,5 +1,4 @@
 const TABLE = "product_sales";
-const PRODUCT_OFFERS = "product_offers";
 
 function normalizeTranDate(tran_date) {
   if (tran_date == null) {
@@ -42,6 +41,37 @@ function normalizeRow(r) {
 class ProductSalesRepository {
   constructor(db) {
     this.db = db;
+  }
+
+  /**
+   * Total quantity sold per product over the trailing 3 calendar months,
+   * divided by 3. Only products with at least one sale in the window are
+   * returned. product_sales keeps the old item code (it is history from
+   * before RetailPilot); the result is keyed by today's product id.
+   */
+  listAvgSalesLast3Months() {
+    return new Promise((resolve, reject) => {
+      this.db.query(
+        `SELECT p.product_id, SUM(ps.tran_qty) AS total_qty
+         FROM \`${TABLE}\` ps
+         JOIN product_table p ON p.legacy_code = ps.product_id
+         WHERE ps.tran_date >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
+         GROUP BY p.product_id`,
+        [],
+        (err, rows) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve(
+            (rows || []).map((row) => ({
+              product_id: row.product_id,
+              avg_sales: Number(row.total_qty || 0) / 3,
+            }))
+          );
+        }
+      );
+    });
   }
 
   updateAmounts(conn, row) {
@@ -98,31 +128,6 @@ class ProductSalesRepository {
     });
   }
 
-  applyStockOutputDeltas(conn, deltas) {
-    const entries = [...deltas.entries()];
-    return new Promise((resolve, reject) => {
-      const runUpdate = (idx) => {
-        if (idx >= entries.length) {
-          resolve();
-          return;
-        }
-        const [pid, delta] = entries[idx];
-        conn.query(
-          `UPDATE \`${PRODUCT_OFFERS}\` SET stock_output = stock_output + ? WHERE product_id = ?`,
-          [delta, pid],
-          (errUp) => {
-            if (errUp) {
-              reject(errUp);
-              return;
-            }
-            runUpdate(idx + 1);
-          }
-        );
-      };
-      runUpdate(0);
-    });
-  }
-
   bulkCreate(rows) {
     return new Promise((resolve, reject) => {
       if (!Array.isArray(rows) || rows.length === 0) {
@@ -176,7 +181,8 @@ class ProductSalesRepository {
             const ph = productIds.map(() => "?").join(", ");
             const prodRows = await new Promise((res, rej) => {
               conn.query(
-                `SELECT product_id FROM product_table WHERE product_id IN (${ph})`,
+                // Sales rows carry the old item code, as product_sales keeps.
+                `SELECT legacy_code FROM product_table WHERE legacy_code IN (${ph})`,
                 productIds,
                 (errSel, rowsOut) => {
                   if (errSel) rej(errSel);
@@ -185,7 +191,7 @@ class ProductSalesRepository {
               );
             });
 
-            const found = new Set(prodRows.map((row) => row.product_id));
+            const found = new Set(prodRows.map((row) => row.legacy_code));
             const missing = productIds.filter((id) => !found.has(id));
             if (missing.length) {
               return conn.rollback(() => {
@@ -197,8 +203,6 @@ class ProductSalesRepository {
               });
             }
 
-            const stockDeltas = new Map();
-            const insertedProductIds = new Set();
             let inserted = 0;
             let updated = 0;
 
@@ -212,25 +216,12 @@ class ProductSalesRepository {
 
               await this.insertRow(conn, row);
               inserted += 1;
-              insertedProductIds.add(row.product_id);
-
-              if (Number.isFinite(row.tran_qty)) {
-                stockDeltas.set(
-                  row.product_id,
-                  (stockDeltas.get(row.product_id) || 0) + row.tran_qty
-                );
-              }
-            }
-
-            if (stockDeltas.size > 0) {
-              await this.applyStockOutputDeltas(conn, stockDeltas);
             }
 
             finishOk({
               code: 200,
               inserted,
               updated,
-              product_ids: [...insertedProductIds],
             });
           } catch (err) {
             finishErr(err);

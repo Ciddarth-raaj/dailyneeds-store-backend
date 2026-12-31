@@ -1,15 +1,17 @@
 const router = require("express").Router();
 const Joi = require("@hapi/joi");
 const respondError = require("../utils/http");
+const P = require("../constants/gst_permissions");
 
 class PurchaseGstRoutes {
-  constructor(purchaseGstUsecase) {
+  constructor(purchaseGstUsecase, permissions) {
     this.purchaseGstUsecase = purchaseGstUsecase;
+    this.permissions = permissions;
     this.init();
   }
 
   init() {
-    router.get("/", async (req, res) => {
+    router.get("/", this.permissions.require(...P.PURCHASE_GST_READER_KEYS), async (req, res) => {
       try {
         const { error, value } = Joi.object({
           retail_outlet_id: Joi.number(),
@@ -33,7 +35,7 @@ class PurchaseGstRoutes {
       res.end();
     });
 
-    router.get("/:id", async (req, res) => {
+    router.get("/:id", this.permissions.require(...P.PURCHASE_GST_READER_KEYS), async (req, res) => {
       try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) {
@@ -52,6 +54,53 @@ class PurchaseGstRoutes {
       }
       res.end();
     });
+
+    router.post("/bulk-delete", this.permissions.require(P.DELETE_TALLY_PURCHASES), async (req, res) => {
+      try {
+        const { error, value } = Joi.object({
+          gst_tally_purchase_ids: Joi.array()
+            .items(Joi.number().integer().required())
+            .min(1)
+            .required(),
+        }).validate(req.body);
+        if (error) {
+          res.status(422).json({ code: 422, msg: error.toString() });
+          res.end();
+          return;
+        }
+        const result = await this.purchaseGstUsecase.deleteTallyRows(
+          value.gst_tally_purchase_ids
+        );
+        if (result.code === 422) {
+          res.status(422).json(result);
+        } else {
+          res.json(result);
+        }
+      } catch (err) {
+        respondError(res, err);
+      }
+      res.end();
+    });
+
+    router.delete("/:id", this.permissions.require(P.DELETE_TALLY_PURCHASES), async (req, res) => {
+      try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) {
+          res.status(422).json({ code: 422, msg: "Invalid id" });
+          res.end();
+          return;
+        }
+        const result = await this.purchaseGstUsecase.deleteTallyRow(id);
+        if (result.code === 404 || result.code === 409) {
+          res.status(result.code).json(result);
+        } else {
+          res.json(result);
+        }
+      } catch (err) {
+        respondError(res, err);
+      }
+      res.end();
+    });
   }
 
   getRouter() {
@@ -59,6 +108,6 @@ class PurchaseGstRoutes {
   }
 }
 
-module.exports = (purchaseGstUsecase) => {
-  return new PurchaseGstRoutes(purchaseGstUsecase);
+module.exports = (purchaseGstUsecase, permissions) => {
+  return new PurchaseGstRoutes(purchaseGstUsecase, permissions);
 };

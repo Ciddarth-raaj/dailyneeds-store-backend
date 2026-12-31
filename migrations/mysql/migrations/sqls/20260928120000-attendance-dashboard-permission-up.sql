@@ -1,0 +1,62 @@
+-- The Attendance Dashboard - ONE permission key, declared and granted to nobody.
+--
+-- ADDITIVE AND PERMISSION-ONLY. This migration creates no table, alters no
+-- table, adds no column, adds no index and touches no attendance, shift,
+-- punch or payroll data. The dashboard reads tables that already exist and
+-- stores nothing of its own, so there is nothing here but the right to read
+-- it. Re-running it adds nothing (every statement guards itself).
+--
+-- WHY A NEW KEY RATHER THAN REUSING `view_calculated_attendance`.
+-- `view_calculated_attendance` answers "may this person open ONE employee's
+-- calculated month". The dashboard answers "how is the whole company doing
+-- today", and although every individual figure behind it is one that key
+-- already permits, an aggregate across everybody is a wider read and deserves
+-- to be grantable and revocable on its own. A designation can now be given
+-- the overview without the per-employee screen, or the per-employee screen
+-- without the overview.
+--
+-- IT IS A READ KEY AND GRANTS NO WRITE. Holding it does not let anybody
+-- approve a regularization or an OT request, edit a punch time, change a
+-- date's shift, void a punch or recalculate anything. Every action the screen
+-- links out to keeps its own existing key and is re-checked by the route that
+-- performs it; the dashboard router is GET-only and has no write path at all.
+--
+-- GRANTED TO NOBODY, and that is a correction to this migration's first form.
+--
+-- It originally granted the key to every designation already holding
+-- `view_calculated_attendance`, on the reasoning that those designations can
+-- already read the same employees one at a time, so the overview changes only
+-- what is CONVENIENT. Review rejected that, and rightly:
+--
+--   * `view_calculated_attendance` answers "may this person open ONE
+--     employee's calculated month". It says nothing about how many employees,
+--     or at which branches, and it is not a statement of company-wide reach.
+--     Treating it as one is how a narrow read silently becomes a broad one.
+--   * An aggregate IS materially different from the same figures fetched one
+--     by one. "Who is absent across every branch today" is a capability, not
+--     a convenience, and it should be given deliberately to named designations
+--     by a person on the rights screen.
+--   * A migration is the worst place to make that decision, because it makes
+--     it for every designation at once, silently, at deploy time.
+--
+-- So this declares the key and grants it to nobody. Administrators (user_type
+-- 2) reach it through the permission middleware's bypass, exactly as they do
+-- for `recalculate_attendance`, `view_attendance_payroll` and
+-- `manage_employee_break_override` - the three keys the A1 migration withheld
+-- for the same reason. Anybody else is granted it explicitly, by a person, on
+-- the Designation rights screen.
+--
+-- NOTE ON LOCATION SCOPE, which this key does NOT settle. Holding it permits
+-- the dashboard; it does not say which branches the holder may see. The route
+-- resolves that separately and fails closed, and today only an administrator
+-- or a holder of the existing `all_stores` permission resolves to any scope at
+-- all. Granting this key alone to a branch designation will therefore refuse
+-- them until a per-user location model exists. See the comment on
+-- `resolveLocationScope` in `routes/attendance_dashboard.js`.
+--
+-- `all_permissions` has no unique key on `permission_key`, so the insert
+-- guards itself and a re-run adds nothing.
+INSERT INTO `all_permissions` (`permission_key`)
+  SELECT 'view_attendance_dashboard' FROM DUAL
+   WHERE NOT EXISTS (
+     SELECT 1 FROM `all_permissions` WHERE `permission_key` = 'view_attendance_dashboard' );

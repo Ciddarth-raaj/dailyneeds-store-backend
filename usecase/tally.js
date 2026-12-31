@@ -1,4 +1,6 @@
 const moment = require("moment");
+const { getAccountDifference } = require("../utils/account_difference");
+const { addRupees, getSalesEntryAmounts } = require("../utils/tally_amounts");
 const { uuid } = require("uuidv4");
 const {
   purchaseEntryMasterId,
@@ -582,6 +584,13 @@ class TallyUsecase {
           );
           purchaseEntry.VoucherNumber = purchase.mmh_mrc_refno;
           purchaseEntry.Reference = purchase.mmh_dist_bill_no;
+          // Supplier invoice no. and date: Reference / ReferenceDate, as the
+          // debit-note export already sends them. VoucherDate stays the MRC
+          // date; a bill without a supplier date keeps the voucher date here,
+          // as before.
+          purchaseEntry.ReferenceDate = purchase.mmh_dist_bill_dt
+            ? moment(purchase.mmh_dist_bill_dt).format("YYYYMMDD")
+            : purchaseEntry.VoucherDate;
           purchaseEntry.PartyName = purchase.supplier_name;
           purchaseEntry.PartyCode = purchase.supplier_id;
           purchaseEntry.BuyerName = purchase.supplier_name;
@@ -937,15 +946,6 @@ class TallyUsecase {
     };
   }
 
-  getCashSales(accountData) {
-    const { total_sales, card_sales, loyalty } = accountData;
-    const totalSales = parseFloat(total_sales);
-    const cardSales = parseFloat(card_sales);
-    const parsedLoyalty = parseFloat(loyalty);
-
-    return totalSales - cardSales - parsedLoyalty;
-  }
-
   async getTallySalesEntry(from_date, to_date) {
     try {
       const data = {};
@@ -973,15 +973,12 @@ class TallyUsecase {
           };
         }
 
-        const cash_sales = this.getCashSales(item);
         const accountName = `Cash (${
           OUTLET_CASH_ID_MAP[item.store_id] ?? "N/A"
         })`;
 
-        const cashSales =
-          parseInt(cash_sales) +
-          parseInt(item.loyalty) -
-          parseInt(item.sales_return);
+        // Exact to the paisa; Cash + Card Sales always equals Sales.
+        const amounts = getSalesEntryAmounts(item);
 
         const checkAndInsert = (
           ledgerName,
@@ -995,34 +992,31 @@ class TallyUsecase {
             data[item.outlet_name][date].ledgerentries[index] =
               this.getLedgerObject(
                 ledgerName,
-                parseInt(ledgerAmount),
+                ledgerAmount,
                 storeName,
                 isCredit,
                 ledgerGroup
               );
           } else {
-            data[item.outlet_name][date].ledgerentries[index].LedgerAmount +=
-              parseInt(ledgerAmount);
+            const entry = data[item.outlet_name][date].ledgerentries[index];
+            entry.LedgerAmount = addRupees(entry.LedgerAmount, ledgerAmount);
 
-            data[item.outlet_name][date].ledgerentries[
-              index
-            ].CategoryAllocation[0].CostCentreAllocation[0].Amount +=
-              parseInt(ledgerAmount);
+            const costCentre = entry.CategoryAllocation[0].CostCentreAllocation[0];
+            costCentre.Amount = addRupees(costCentre.Amount, ledgerAmount);
           }
         };
 
-        checkAndInsert(accountName, cashSales, item.outlet_name, false, 0);
+        checkAndInsert(accountName, amounts.cash, item.outlet_name, false, 0);
         checkAndInsert(
           "Card Sales",
-          item.card_sales,
+          amounts.card,
           item.outlet_name,
           false,
           1
         );
         checkAndInsert(
           "sales",
-          parseInt(item.card_sales) +
-            (cash_sales + parseInt(item.loyalty) - parseInt(item.sales_return)),
+          amounts.sales,
           item.outlet_name,
           true,
           2,
@@ -1154,40 +1148,11 @@ class TallyUsecase {
     }
   }
 
-  getAmmountDifference(values, totalCashHandover) {
-    try {
-      const {
-        total_sales,
-        card_sales,
-        loyalty,
-        sales_return,
-        accounts,
-        sales,
-      } = values;
-
-      let calculated_sales =
-        totalCashHandover +
-        (card_sales ? parseFloat(card_sales) : 0) +
-        (loyalty ? parseFloat(loyalty) : 0) +
-        (sales_return ? parseFloat(sales_return) : 0);
-
-      if (accounts || sales) {
-        (accounts ?? sales).forEach((item) => {
-          if (item.payment_type == 1) {
-            // Payment
-            calculated_sales += item.amount ? parseFloat(item.amount) : 0;
-          } else {
-            // Receipt
-            calculated_sales -= item.amount ? parseFloat(item.amount) : 0;
-          }
-        });
-      }
-
-      return parseInt(total_sales) - calculated_sales;
-    } catch (err) {
-      console.log(err);
-      return 0;
-    }
+  // Same Total Difference the Account Sheet form shows (exact to the paisa);
+  // the rule lives in utils/account_difference.js. The cash total is read
+  // from the sheet's own denomination counts.
+  getAmmountDifference(values) {
+    return getAccountDifference(values);
   }
 
   getTotalCashHandover(accountItem) {
@@ -1233,7 +1198,8 @@ class TallyUsecase {
           };
         }
 
-        totals[accountItem.outlet_name][date].loyalty += parseInt(
+        totals[accountItem.outlet_name][date].loyalty = addRupees(
+          totals[accountItem.outlet_name][date].loyalty,
           accountItem.loyalty
         );
 
@@ -1241,14 +1207,13 @@ class TallyUsecase {
 
         totals[accountItem.outlet_name][date].cash += totalCash;
 
-        const currentDifference = this.getAmmountDifference(
-          accountItem,
-          totalCash
-        );
+        const currentDifference = this.getAmmountDifference(accountItem);
 
         if (currentDifference < 0) {
-          totals[accountItem.outlet_name][date].difference +=
-            Math.abs(currentDifference);
+          totals[accountItem.outlet_name][date].difference = addRupees(
+            totals[accountItem.outlet_name][date].difference,
+            Math.abs(currentDifference)
+          );
         } else if (currentDifference > 0) {
           totals[accountItem.outlet_name][date].difference_excess_list.push({
             ...this.getLedgerObject(

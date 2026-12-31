@@ -1,9 +1,14 @@
 const router = require("express").Router();
 const Joi = require("@hapi/joi");
 
+/** Who may run the RetailPilot debit note sync by hand (admins always may). */
+const RETAILPILOT_SYNC_PERMISSION = "sync_retailpilot_purchases";
+
 class DebitNoteRoutes {
-  constructor(debitNoteUsecase) {
+  constructor(debitNoteUsecase, retailPilotDebitNoteSync, permissions) {
     this.debitNoteUsecase = debitNoteUsecase;
+    this.retailPilotDebitNoteSync = retailPilotDebitNoteSync;
+    this.permissions = permissions;
     this.init();
   }
 
@@ -53,6 +58,36 @@ class DebitNoteRoutes {
       }
     });
 
+    // Pull debit notes from RetailPilot now. Body (all optional):
+    // { days: 0-90 look-back, dry_run: true to return the mapped debit notes
+    // without saving them }. Admins, and designations granted
+    // sync_retailpilot_purchases. Each call is recorded in the API Sync Log.
+    const requireSyncPermission = this.permissions
+      ? this.permissions.require(RETAILPILOT_SYNC_PERMISSION)
+      : (req, res) => res.status(403).json({ code: 403, msg: "You do not have permission to perform this action" });
+    router.post("/retailpilot-sync", requireSyncPermission, async (req, res) => {
+      try {
+        if (!this.retailPilotDebitNoteSync) {
+          return res.json({ code: 503, msg: "RetailPilot sync is not available" });
+        }
+        const { error, value } = Joi.object({
+          days: Joi.number().integer().min(0).max(90).optional(),
+          dry_run: Joi.boolean().default(false),
+        }).validate(req.body || {});
+        if (error) {
+          return res.json({ code: 422, msg: error.toString() });
+        }
+        const result = await this.retailPilotDebitNoteSync.run({
+          days: value.days,
+          dryRun: value.dry_run,
+        });
+        res.json(result);
+      } catch (err) {
+        console.log(err);
+        res.json({ code: 500, msg: err.message });
+      }
+    });
+
     // Get all debit notes
     router.get("/", async (req, res) => {
       try {
@@ -63,6 +98,8 @@ class DebitNoteRoutes {
           has_updated: Joi.boolean(),
           is_approved: Joi.boolean(),
           is_pushed: Joi.boolean(),
+          // Changed or cancelled in RetailPilot since.
+          retailpilot_changed: Joi.boolean(),
         });
 
         const { error, value } = schema.validate(req.query);
@@ -78,46 +115,22 @@ class DebitNoteRoutes {
       }
     });
 
-    // Add this endpoint in the init() method
-    router.post("/bulk", async (req, res) => {
+
+    // Mark what RetailPilot changed or cancelled as dealt with. fingerprint:
+    // of the change shown, so one made since is not dismissed.
+    router.post("/:id/retailpilot-change/resolve", async (req, res) => {
       try {
-        const taxItemSchema = Joi.object({
-          PERC: Joi.number().required(),
-          TAXABLE: Joi.number().required(),
-          VALUE: Joi.number().required(),
-        });
-
-        const debitNoteSchema = Joi.object({
-          STORE_ID: Joi.number().required(),
-          MPRH_PR_NO: Joi.string().max(20).required(),
-          MPRH_PR_REFNO: Joi.string().max(20).required(),
-          MPRH_PR_DT: Joi.date().required(),
-          MPRH_DIST_CODE: Joi.string().max(20).required(),
-          SUPPLIER_ID: Joi.string().max(20).required(),
-          SUPPLIER_NAME: Joi.string().max(100).required(),
-          SUPPLIER_GSTN: Joi.string().max(20).required(),
-          TOT_SGST_AMT: Joi.number().precision(2).required(),
-          TOT_CGST_AMT: Joi.number().precision(2).required(),
-          TOT_IGST_AMT: Joi.number().precision(2).required(),
-          TOT_GST_CESS_AMT: Joi.number().precision(2).required(),
-          TOT_ITEM_QTY: Joi.number().precision(2).required(),
-          TOT_ITEM_VALUE: Joi.number().precision(2).required(),
-          TS: Joi.number().required(),
-          SGST: Joi.array().items(taxItemSchema).required(),
-          CGST: Joi.array().items(taxItemSchema).required(),
-          IGST: Joi.array().items(taxItemSchema).required(),
-          CESS: Joi.array().items(taxItemSchema).required(),
-        });
-
-        const schema = Joi.array().items(debitNoteSchema);
-
-        const { error, value } = schema.validate(req.body);
+        const { error, value } = Joi.object({
+          id: Joi.number().integer().positive().required(),
+          fingerprint: Joi.string().length(40).required(),
+        }).validate({ id: Number(req.params.id), fingerprint: (req.body || {}).fingerprint });
         if (error) {
           return res.json({ code: 422, msg: error.toString() });
         }
-
-        const result = await this.debitNoteUsecase.bulkCreate(value);
-        res.json(result);
+        const actor = req.decoded
+          ? { user_id: req.decoded.id ?? null, employee_id: req.decoded.employee_id ?? null }
+          : null;
+        res.json(await this.debitNoteUsecase.resolveRetailPilotChange(value.id, value.fingerprint, actor));
       } catch (err) {
         console.log(err);
         res.json({ code: 500, msg: err.message });
@@ -173,7 +186,8 @@ class DebitNoteRoutes {
           mprh_dist_code: Joi.string().max(20).required(),
           supplier_id: Joi.string().max(20).required(),
           supplier_name: Joi.string().max(100).required(),
-          supplier_gstn: Joi.string().max(20).required(),
+          // Blank for a RetailPilot stock return whose supplier has no GSTIN.
+          supplier_gstn: Joi.string().max(20).allow("").required(),
           tot_sgst_amt: Joi.number().precision(2).required(),
           tot_cgst_amt: Joi.number().precision(2).required(),
           tot_igst_amt: Joi.number().precision(2).required(),
@@ -269,6 +283,6 @@ class DebitNoteRoutes {
   }
 }
 
-module.exports = (debitNoteUsecase) => {
-  return new DebitNoteRoutes(debitNoteUsecase);
+module.exports = (debitNoteUsecase, retailPilotDebitNoteSync, permissions) => {
+  return new DebitNoteRoutes(debitNoteUsecase, retailPilotDebitNoteSync, permissions);
 };
