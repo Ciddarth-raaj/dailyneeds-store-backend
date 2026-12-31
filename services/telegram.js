@@ -1,5 +1,6 @@
 require("dotenv").config();
 
+const crypto = require("crypto");
 const { TelegramClient } = require("messaging-api-telegram");
 const logger = require("../utils/logger");
 const { TEST_TELEGRAM_CHAT_ID } = require("../constants/telegram");
@@ -385,6 +386,53 @@ class Telegram {
         reject(err);
       }
     });
+  }
+
+  /**
+   * Send a document from memory, uploading the bytes to Telegram itself.
+   *
+   * `sendDocument` above needs a URL Telegram can open, which means a
+   * public-read S3 object. Employee attendance must not sit behind a public
+   * link, so it goes this way and is stored nowhere else.
+   * messaging-api-telegram cannot upload files, hence the multipart body here.
+   */
+  async sendDocumentBuffer(chat_id_param, buffer, filename, caption = "") {
+    const chat_id = process.env.IS_TEST === "true" ? TEST_TELEGRAM_CHAT_ID : chat_id_param;
+    try {
+      const boundary = `----dn${crypto.randomBytes(16).toString("hex")}`;
+      const field = (name, value) =>
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+      const safeName = String(filename).replace(/[^\w.-]+/g, "_");
+      const body = Buffer.concat([
+        Buffer.from(
+          field("chat_id", chat_id) +
+            (caption ? field("caption", caption) : "") +
+            `--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${safeName}"\r\n` +
+            "Content-Type: application/pdf\r\n\r\n"
+        ),
+        buffer,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      const { data } = await requireClient().axios.post("/sendDocument", body, {
+        headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+        timeout: 60000,
+        maxBodyLength: Infinity,
+      });
+      if (!data || data.ok !== true) throw new Error((data && data.description) || "unknown error");
+      return { code: 200 };
+    } catch (err) {
+      const answer = err.response && err.response.data;
+      const message = `Telegram API - ${(answer && answer.description) || err.message}`;
+      logger.Log({
+        level: logger.LEVEL.ERROR,
+        component: "SERVICE.TELEGRAM",
+        code: "SERVICE.TELEGRAM.SEND-DOCUMENT-BUFFER",
+        description: message,
+        category: "",
+        ref: { chat_id },
+      });
+      throw new Error(message);
+    }
   }
 
   async sendImages(chat_id, images, caption = "") {
