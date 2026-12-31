@@ -1012,11 +1012,23 @@ class EmployeeMasterUsecase {
         throw new ConflictError(`employee ${employeeId} is not currently active`);
       }
 
-      const current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      let current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      if (!current) {
+        // NO PERIOD AT ALL. Nothing runs the reconciler on a schedule, so an
+        // active employee added outside `createEmployee` never got their first
+        // period. C1c opens it here from the master's own joining date, in
+        // this transaction, so a refusal below leaves nothing behind.
+        await this._reconcile(tx, employeeId, "create", actorEmployeeId);
+        current = await this.lifecycleRepo.getLatestPeriod(tx, employeeId);
+      }
+      // A CLOSED latest period is NOT repaired: whether they rejoined, and
+      // when, is a fact only HR has.
       if (!current || current.period_state !== "open") {
+        const closedOn = current ? dateOnly(current.ended_on) : null;
         throw new ConflictError(
-          `employee ${employeeId} has no open employment period to close; the lifecycle data ` +
-            `disagrees with the master and must be reviewed before a resignation is recorded.`
+          `employee ${employeeId} has no open employment period to close` +
+            (current ? ` (the latest one is already closed${closedOn ? `, ended ${closedOn}` : ""})` : "") +
+            `; the lifecycle data disagrees with the master and must be reviewed before a resignation is recorded.`
         );
       }
       const joinedOn = dateOnly(current.joined_on);

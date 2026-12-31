@@ -838,6 +838,48 @@ describe("Resign", () => {
 });
 
 /* ======================================================== rejoin ======== */
+describe("Resign when the lifecycle data disagrees with the master", () => {
+  const legacy = (world) =>
+    world.employees.set(1865, {
+      employee_id: 1865, employee_name: "Legacy", status: 1, date_of_joining: "2023-09-15", resignation_date: null,
+    });
+
+  it("opens the missing first period from the master's joining date, then closes it", async () => {
+    const { world, uc } = build();
+    legacy(world);
+    const res = await uc.resignEmployee(1865, { resignation_date: "2024-05-31", reason_type: "personal" });
+    assert.equal(res.code, 200);
+    const periods = world.periods.filter((p) => p.employee_id === 1865);
+    assert.equal(periods.length, 1);
+    assert.equal(periods[0].period_state, "closed");
+    assert.equal(periods[0].joined_on, "2023-09-15");
+    assert.equal(periods[0].ended_on, "2024-05-31");
+    assert.equal(world.employees.get(1865).status, 0);
+    assert.deepEqual(world.events.map((e) => e.event_type), ["period_opened", "period_closed"]);
+  });
+
+  it("leaves no period behind when the resignation is then refused", async () => {
+    const { world, uc } = build();
+    legacy(world);
+    await assert.rejects(() => uc.resignEmployee(1865, { resignation_date: "2023-01-01" }), /precedes/);
+    assert.equal(world.periods.length, 0);
+    assert.equal(world.events.length, 0);
+    assert.equal(world.employees.get(1865).status, 1);
+  });
+
+  it("still refuses when the latest period is closed, and says when it ended", async () => {
+    const { world, uc } = build();
+    legacy(world);
+    await uc.resignEmployee(1865, { resignation_date: "2024-05-31" });
+    world.employees.get(1865).status = 1;
+    await assert.rejects(
+      () => uc.resignEmployee(1865, { resignation_date: "2024-06-30" }),
+      /already closed, ended 2024-05-31/
+    );
+    assert.equal(world.periods.length, 1);
+  });
+});
+
 describe("Rejoin", () => {
   const rejoined = async () => {
     const { world, uc } = build();
