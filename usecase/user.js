@@ -70,6 +70,9 @@ const notFound = (msg) => {
   return err;
 };
 
+/** `user.user_type` of an administrator, who holds every permission. */
+const ADMIN_USER_TYPE = 2;
+
 const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
 const minutesFromNow = (m) => new Date(Date.now() + m * 60 * 1000);
 const toMysqlDatetime = (d) => d.toISOString().slice(0, 19).replace("T", " ");
@@ -467,6 +470,69 @@ class UserUsecase {
   }
 
   /**
+   * `manage_user_accounts` can be granted to a designation. Whoever holds it
+   * must not be able to take over an administrator's login and so gain every
+   * other permission: only an administrator may touch an administrator.
+   */
+  async _assertMayManage(account, actorUserId) {
+    if (Number(account.user_type) !== ADMIN_USER_TYPE) return;
+    const actor = await this.userRepo.getAccount(actorUserId);
+    if (!actor || Number(actor.user_type) !== ADMIN_USER_TYPE) {
+      throw forbidden("Only an administrator can change an administrator's password", "ADMIN_ACCOUNT");
+    }
+  }
+
+  /**
+   * An administrator sets another account's password directly, for staff who
+   * cannot use a reset link or a Telegram code. The stored result is always
+   * a modern hash, any lock is cleared, and outstanding reset links die.
+   *
+   * With `mustChange` the employee is sent to the change-password screen at
+   * the next sign-in, so the password the administrator knows is temporary.
+   */
+  async setPasswordByAdmin(targetUserId, newPassword, actorUserId, { mustChange = true, ip = null } = {}) {
+    if (Number(targetUserId) === Number(actorUserId)) {
+      // The self-service screen asks for the current password; this must not
+      // become the way around it from an unattended session.
+      throw validationError("Use Change Password in the header menu to change your own password");
+    }
+    const row = await this.userRepo.getCredentialRow(targetUserId);
+    if (!row) throw notFound("Account not found");
+    if (Number(row.is_system_account) === 1) {
+      throw forbidden("Break-glass accounts cannot be modified through this API", "SYSTEM_ACCOUNT");
+    }
+    if (Number(row.is_service_account) === 1) {
+      throw forbidden("Integration accounts cannot be modified through this API", "SERVICE_ACCOUNT");
+    }
+    if (Number(row.status) !== 1) throw forbidden("Account is disabled", "ACCOUNT_DISABLED");
+    await this._assertMayManage(row, actorUserId);
+
+    const verdict = policy.check(newPassword, {
+      username: row.username,
+      employeeId: row.employee_id,
+      mobile: row.primary_contact_number,
+    });
+    if (!verdict.ok) throw validationError(verdict.reason);
+
+    const hash = await this.passwords.hash(newPassword);
+    await this.userRepo.expireResetTokens(targetUserId);
+    await this.userRepo.setModernPassword(targetUserId, hash, { clearMustChange: true });
+    if (mustChange) await this.userRepo.setMustChangePassword(targetUserId, "admin_reset");
+    await this.audit("admin_password_set", {
+      userId: targetUserId,
+      username: row.username,
+      ip,
+      actorUserId,
+      detail: mustChange ? "must_change" : null,
+    });
+    return { code: 200, msg: "Password updated", user_id: targetUserId, username: row.username };
+  }
+
+  async listManageableAccounts() {
+    return this.userRepo.listManageableAccounts();
+  }
+
+  /**
    * B6: an administrator issues a setup/reset token for an account. The
    * administrator never sees or chooses the password. The token is returned
    * exactly once, here, for hand-over; nothing stores it.
@@ -478,6 +544,7 @@ class UserUsecase {
       throw forbidden("Break-glass accounts cannot be reset through this API", "SYSTEM_ACCOUNT");
     }
     if (Number(account.status) !== 1) throw forbidden("Account is disabled");
+    await this._assertMayManage(account, actorUserId);
 
     await this.userRepo.expireResetTokens(targetUserId);
     const { raw, hash } = this._newToken();

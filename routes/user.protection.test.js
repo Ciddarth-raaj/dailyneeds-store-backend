@@ -157,6 +157,32 @@ describe("14E / §5 — a normal admin cannot touch the system account through a
     assert.equal(userRepo.tokens.length, 0, "no reset token was issued");
   });
 
+  it("cannot set the break-glass password directly", async () => {
+    const before = snapshot();
+    const res = await call("POST", `/user/${SYSTEM_ID}/set-password`, { new_password: "totally-different-secret-99" });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error, "SYSTEM_ACCOUNT");
+    assert.equal(snapshot(), before);
+  });
+
+  it("set-password over HTTP: admin succeeds, an employee without the permission is refused, a weak one is 422", async () => {
+    const empToken = await jwtService.sign({ auth_ver: 2, id: EMP_ID, employee_id: 1002, user_type: 1, designation_id: 4, store_id: 2 }, "1h", { subject: String(EMP_ID) });
+    const original = { ...rows.emp };
+    const denied = await call("POST", `/user/${ADMIN_ID}/set-password`, { new_password: "blue-kettle-42" }, empToken);
+    assert.equal(denied.status, 403);
+    assert.equal((await call("GET", "/user/accounts", undefined, empToken)).status, 403);
+
+    const weak = await call("POST", `/user/${EMP_ID}/set-password`, { new_password: "1002@123" });
+    assert.equal(weak.status, 422);
+    assert.equal(rows.emp.password_hash, original.password_hash);
+
+    const ok = await call("POST", `/user/${EMP_ID}/set-password`, { new_password: "blue-kettle-42" });
+    assert.equal(ok.status, 200);
+    assert.equal(rows.emp.must_change_password, 1, "must_change defaults to true");
+    assert.equal(JSON.stringify(await ok.json()).includes("blue-kettle-42"), false);
+    Object.assign(rows.emp, original);
+  });
+
   it("cannot unlock (modify status) of the system account", async () => {
     const before = snapshot();
     const res = await call("POST", `/user/${SYSTEM_ID}/unlock`);
@@ -224,12 +250,14 @@ describe("14E / §5 — a normal admin cannot touch the system account through a
     assert.deepEqual(listed, [
       "DELETE /telegram-link",
       "GET /:id(\\d+)/account",
+      "GET /accounts",
       "GET /auth-log",
       "GET /auth-metrics",
       "GET /ip-restrictions",
       "GET /my-ip",
       "GET /telegram-link",
       "POST /:id(\\d+)/reset-password",
+      "POST /:id(\\d+)/set-password",
       "POST /:id(\\d+)/unlock",
       "POST /change-password",
       "POST /forgot-password",

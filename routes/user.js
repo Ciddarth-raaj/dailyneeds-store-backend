@@ -309,6 +309,37 @@ class UserRoutes {
       }
     });
 
+    // The logins an administrator may set a password for.
+    router.get("/accounts", needs("manage_user_accounts"), async (req, res) => {
+      try {
+        res.json({ code: 200, data: await this.userUsecase.listManageableAccounts() });
+      } catch (err) {
+        this.fail(res, err);
+      }
+    });
+
+    // An administrator sets an employee's password directly.
+    router.post("/:id(\\d+)/set-password", needs("manage_user_accounts"), async (req, res) => {
+      try {
+        const schema = {
+          new_password: Joi.string().required(),
+          must_change: Joi.boolean().default(true),
+        };
+        const { error, value } = Joi.validate(req.body, schema);
+        if (error !== null) throw error;
+
+        const targetUserId = Number(req.params.id);
+        const data = await this.userUsecase.setPasswordByAdmin(targetUserId, value.new_password, actorUserId(req), {
+          mustChange: value.must_change,
+          ip: getClientIp(req),
+        });
+        if (this.authMiddleware && this.authMiddleware.invalidate) this.authMiddleware.invalidate(targetUserId);
+        res.json(data);
+      } catch (err) {
+        this.fail(res, err);
+      }
+    });
+
     // B10: clear a temporary lock. Does not touch the password.
     router.post("/:id(\\d+)/unlock", needs("unlock_user_accounts", "manage_user_accounts"), async (req, res) => {
       try {

@@ -141,6 +141,31 @@ class UserRepository {
   }
 
   /**
+   * The logins an administrator can set a password for, for the picker on
+   * that screen. Break-glass and integration accounts are left out, and so
+   * are resigned employees, who could not sign in with a new password
+   * anyway. No credential column is selected.
+   */
+  listManageableAccounts() {
+    return this._query(
+      "LIST-MANAGEABLE-ACCOUNTS",
+      `SELECT u.user_id, u.username, u.employee_id, u.user_type,
+              u.must_change_password, u.last_login_at,
+              ne.employee_name, o.outlet_name AS store_name, d.designation_name
+       FROM \`user\` u
+       LEFT JOIN new_employee ne ON ne.employee_id = u.employee_id
+       LEFT JOIN outlets o ON o.outlet_id = ne.store_id
+       LEFT JOIN designation d ON d.designation_id = ne.designation_id
+       WHERE u.status = 1
+         AND u.is_system_account = 0
+         AND u.is_service_account = 0
+         AND (u.employee_id IS NULL OR ne.status = 1)
+       ORDER BY ne.employee_name ASC, u.username ASC`,
+      []
+    );
+  }
+
+  /**
    * Store a modern hash. Clears the legacy column so the SHA-1 value cannot
    * be consulted again for this account, and stamps token_valid_from so
    * sessions issued under the old credential stop verifying (C4/C5).
