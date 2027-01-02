@@ -318,6 +318,27 @@ class UserRoutes {
       }
     });
 
+    // An administrator creates the login of an employee who has none.
+    router.post("/employee/:employee_id(\\d+)/login", needs("manage_user_accounts"), async (req, res) => {
+      try {
+        const schema = {
+          new_password: Joi.string().required(),
+          must_change: Joi.boolean().default(true),
+        };
+        const { error, value } = Joi.validate(req.body, schema);
+        if (error !== null) throw error;
+        const data = await this.userUsecase.createLoginByAdmin(
+          Number(req.params.employee_id),
+          value.new_password,
+          actorUserId(req),
+          { mustChange: value.must_change, ip: getClientIp(req) }
+        );
+        res.json(data);
+      } catch (err) {
+        this.fail(res, err);
+      }
+    });
+
     // An administrator sets an employee's password directly.
     router.post("/:id(\\d+)/set-password", needs("manage_user_accounts"), async (req, res) => {
       try {

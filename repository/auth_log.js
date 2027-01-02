@@ -25,6 +25,7 @@ const EVENTS = Object.freeze([
   "reset_completed",
   "admin_reset_issued",
   "admin_password_set",
+  "admin_login_created",
   "break_glass_login",
   "break_glass_login_failed",
   "break_glass_credential_rotated",

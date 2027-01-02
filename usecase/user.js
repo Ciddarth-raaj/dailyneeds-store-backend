@@ -528,8 +528,43 @@ class UserUsecase {
     return { code: 200, msg: "Password updated", user_id: targetUserId, username: row.username };
   }
 
+  /**
+   * Every active employee, so the screen's list matches the Employee Master:
+   * first those with no login yet (`user_id` null), then the logins.
+   */
   async listManageableAccounts() {
-    return this.userRepo.listManageableAccounts();
+    const [without, accounts] = await Promise.all([
+      this.userRepo.listEmployeesWithoutLogin(),
+      this.userRepo.listManageableAccounts(),
+    ]);
+    return [...without.map((e) => ({ ...e, user_id: null, username: null })), ...accounts];
+  }
+
+  /**
+   * An administrator creates the login of an employee who has none. The
+   * username is the employee code, as it is for everybody else.
+   */
+  async createLoginByAdmin(employeeId, newPassword, actorUserId, { mustChange = true, ip = null } = {}) {
+    const employee = await this.userRepo.getEmployeeForLogin(employeeId);
+    if (!employee) throw notFound("Employee not found");
+    if (Number(employee.status) !== 1) throw forbidden("Employee is not active", "EMPLOYEE_INACTIVE");
+
+    const username = String(employee.employee_id);
+    const verdict = policy.check(newPassword, {
+      username,
+      employeeId: employee.employee_id,
+      mobile: employee.primary_contact_number,
+    });
+    if (!verdict.ok) throw validationError(verdict.reason);
+
+    const hash = await this.passwords.hash(newPassword);
+    const userId = await this.userRepo.createEmployeeLogin(username, employee.employee_id, hash, {
+      mustChange,
+      flagReason: mustChange ? "admin_reset" : null,
+    });
+    if (!userId) throw validationError("This employee already has a login, or their employee code is in use as a username");
+    await this.audit("admin_login_created", { userId, username, ip, actorUserId, detail: mustChange ? "must_change" : null });
+    return { code: 200, msg: "Login created", user_id: userId, username };
   }
 
   /**

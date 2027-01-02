@@ -260,6 +260,7 @@ describe("14E / §5 — a normal admin cannot touch the system account through a
       "POST /:id(\\d+)/set-password",
       "POST /:id(\\d+)/unlock",
       "POST /change-password",
+      "POST /employee/:employee_id(\\d+)/login",
       "POST /forgot-password",
       "POST /ip-restrictions",
       "POST /login",

@@ -149,20 +149,70 @@ class UserRepository {
   listManageableAccounts() {
     return this._query(
       "LIST-MANAGEABLE-ACCOUNTS",
-      `SELECT u.user_id, u.username, u.employee_id, u.user_type,
+      `SELECT u.user_id, u.username, u.employee_id, u.user_type, u.status,
               u.must_change_password, u.last_login_at,
               ne.employee_name, o.outlet_name AS store_name, d.designation_name
        FROM \`user\` u
        LEFT JOIN new_employee ne ON ne.employee_id = u.employee_id
        LEFT JOIN outlets o ON o.outlet_id = ne.store_id
        LEFT JOIN designation d ON d.designation_id = ne.designation_id
-       WHERE u.status = 1
-         AND u.is_system_account = 0
+       WHERE u.is_system_account = 0
          AND u.is_service_account = 0
-         AND (u.employee_id IS NULL OR ne.status = 1)
+         AND ((u.employee_id IS NULL AND u.status = 1) OR ne.status = 1)
        ORDER BY ne.employee_name ASC, u.username ASC`,
       []
     );
+  }
+
+  /**
+   * Active employees with no login of their own. Add Employee creates the
+   * employee record and nothing else, so every joiner starts here. An
+   * integration account attached to an employee is not that person's login.
+   */
+  listEmployeesWithoutLogin() {
+    return this._query(
+      "LIST-EMPLOYEES-WITHOUT-LOGIN",
+      `SELECT ne.employee_id, ne.employee_name, o.outlet_name AS store_name, d.designation_name
+       FROM new_employee ne
+       LEFT JOIN outlets o ON o.outlet_id = ne.store_id
+       LEFT JOIN designation d ON d.designation_id = ne.designation_id
+       WHERE ne.status = 1
+         AND NOT EXISTS (
+           SELECT 1 FROM \`user\` u
+           WHERE u.employee_id = ne.employee_id AND u.is_service_account = 0
+         )
+       ORDER BY ne.employee_name ASC`,
+      []
+    );
+  }
+
+  /** What creating a login needs to know about an employee, or null. */
+  getEmployeeForLogin(employeeId) {
+    return this._query(
+      "GET-EMPLOYEE-FOR-LOGIN",
+      "SELECT employee_id, employee_name, status, primary_contact_number FROM new_employee WHERE employee_id = ?",
+      [employeeId],
+      { employeeId }
+    ).then((rows) => (rows.length ? rows[0] : null));
+  }
+
+  /**
+   * Create an employee's login, always an ordinary one (user_type 1), unless
+   * they already have one or the username is taken. `username` has no unique
+   * key, so the check is part of the INSERT. Returns the new user_id or null.
+   */
+  createEmployeeLogin(username, employeeId, passwordHash, { mustChange = false, flagReason = null } = {}) {
+    return this._query(
+      "CREATE-EMPLOYEE-LOGIN",
+      `INSERT INTO \`user\` (\`username\`, \`user_type\`, \`employee_id\`, \`password\`, \`password_hash\`, \`password_algo\`, \`must_change_password\`, \`password_flag_reason\`)
+       SELECT ?, 1, ?, NULL, ?, 'scrypt', ?, ? FROM DUAL
+       WHERE NOT EXISTS (
+         SELECT 1 FROM \`user\`
+         WHERE \`username\` = ? OR (\`employee_id\` = ? AND \`is_service_account\` = 0)
+       )`,
+      [username, employeeId, passwordHash, mustChange ? 1 : 0, flagReason, username, employeeId],
+      { employeeId }
+    ).then((res) => (res && res.affectedRows === 1 ? res.insertId : null));
   }
 
   /**
